@@ -1,2 +1,2 @@
 # q-e_twobody_paw
-Implementation of 4 index coulomb integral with PAW
+Implementation of two-body Coulomb integral with PAW. 
