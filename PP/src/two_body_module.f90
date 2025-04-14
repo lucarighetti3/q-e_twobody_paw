@@ -70,7 +70,7 @@ MODULE two_body_integrals_paw
                             jkb = ijkb0 + jh
                             DO ih = 1, nh(np)
                               ikb = ijkb0 + ih
-                              ! Eq. 32 and 42 Ref. 1 :
+                              ! Eq. 32 and 42 Ref. 1  :
                               one_center_integral = one_center_integral + 0.5_dp * ke(np)%k(ih,jh,lh,kh) &
                                             * CONJG(becpsi(ikb,a_bnd)) * becpsi(kkb,b_bnd) & ! \rho_ik eq. 31 ref. 1
                                             * becphi(jkb,c_bnd) * CONJG(becphi(lkb,d_bnd))   ! \rho_lj eq. 31 ref. 1
@@ -128,16 +128,38 @@ MODULE two_body_integrals_paw
                
         END SUBROUTINE compute_becpsi
         
-        SUBROUTINE pw_int()     
+        SUBROUTINE pw_int(a_bnd, b_bnd, c_bnd, d_bnd)     
             ! This subroutine calculates the plane wave integral of the two-body system
-            ! We calculate it in the KS or WF basis? 
+            ! We calculate it in the WF basis at R=0 
     
             USE kinds,       ONLY : DP
-            
+            USE control_kcw,          ONLY : nqstot, tmp_dir_save, num_wann, nrho
+            USE control_kcw,          ONLY : iurho_wann, x_q, irvect_shifted
+            USE control_kcw,          ONLY : spin_component, get_coulomb, num_R
+            USE buffers,              ONLY : get_buffer 
+            USE io_files,             ONLY : tmp_dir
+            USE fft_base,             ONLY : dffts
+            USE klist,                ONLY : nkstot
+            USE gvecs,                ONLY : ngms
+            USE read_unitary_matrix
+            USE rotate_ks 
+            USE rho_of_q      ONLY : rho_of_q
+
+
             IMPLICIT NONE
-    
-            REAL(DP) :: pw_integral(:,:,:,:)
-    
+            INTEGER :: iq, nqs
+            !! Counter for the k/q points in the BZ, 
+            !! nqs: total number of q points 
+            COMPLEX(DP) :: rhowann(dffts%nnr, num_wann,nrho), rhor(dffts%nnr,nrho) 
+            !! The periodic part of the wannier orbital density
+
+            REAL(DP) :: pw_integral
+
+            !1) take rhowann in r-space
+            !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
+            ! wait: remove the xc contribution the pot, also how to treat divergence at g=0 
+            !3) multiply in G-space these two quantities to get V bare 
+
     
         END SUBROUTINE pw_int
     

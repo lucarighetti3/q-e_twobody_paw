@@ -67,7 +67,7 @@ SUBROUTINE kcw_readin()
   NAMELIST / HAM /      qp_symm, kipz_corr, i_orb, do_bands, use_ws_distance, & 
                         write_hr, l_alpha_corr, on_site_only
   !
-  !### COTROL
+  !### CONTROL
   !! outdir          : directory where input, output, temporary files reside 
   !! prefix          : the prefix of files produced by pwscf
   !! read_unitary_matrix  : if true the unitary matrix relating KS to localized orbital is read
