@@ -141,6 +141,7 @@ MODULE two_body_integrals_paw
             USE io_files,             ONLY : tmp_dir
             USE fft_base,             ONLY : dffts
             USE klist,                ONLY : nkstot
+            USE lsda_mod,             ONLY : nspin
             USE gvecs,                ONLY : ngms
             !local number of smooth G-vectors
             USE wvfct,                ONLY : npwx
@@ -150,7 +151,7 @@ MODULE two_body_integrals_paw
             INTEGER :: iq, nqs
             !! index of q points in the BZ, 
             !! nqs: total number of q points 
-            COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :)
+            COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
             !! The periodic part of the wannier orbital density
             COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
             INTEGER, INTENT(IN)          :: awann, bwann, iwann, jwann
@@ -161,9 +162,11 @@ MODULE two_body_integrals_paw
             ! index of nrho to loop over
             INTEGER                      :: ir
             !index of thhe R vector
+            COMPLEX(DP)               :: aux(dffts%nnr)
+            ! ... auxiliary vectors
             !quantities needed for computing bare_pot for (rho_bj)*
             !
-            COMPLEX(DP), ALLOCATABLE     :: rhog(:,:), rhog_bj_wann(:,:)
+            COMPLEX(DP), ALLOCATABLE     :: rhog_ai_wann(:,:), rhog_bj_wann(:,:)
             ! ... periodic part of wannier density in G-space
             COMPLEX(DP), ALLOCATABLE     :: delta_vg(:,:)
             ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space
@@ -182,27 +185,84 @@ MODULE two_body_integrals_paw
             INTEGER                      :: spin_index
   !
             REAL(DP) :: pw_integral
+            COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
             
+            nrho=1
+            ip=1
             !  ... Allocate relevant quantities ...
             ! 
-            ALLOCATE (rhowann ( dffts%nnr, num_wann, nrho), rhowann_aux(dffts%nnr) ) ! was * nrho
-            ALLOCATE ( evc0(npwx*npol, num_wann) )
-            ALLOCATE ( rhowann_g (ngms, num_wann, nrho) )
-            ALLOCATE ( occ_mat (num_wann, num_wann, nkstot) )
-            ALLOCATE ( sh(num_wann) )
-            ALLOCATE ( rho_c(dffts%nnr,num_wann,nrho) )
-            ALLOCATE ( wann_c(dffts%nnr,num_wann,nrho) )
-            sh(:) = CMPLX(0.D0,0.D0,kind=DP)
-            occ_mat = 0.D0
+            ALLOCATE (rhowann ( dffts%nnr, num_wann, num_wann, nrho)) ! was * nrho
+            ALLOCATE (evc0(npwx*npol, num_wann) )
+            
+            !ALLOCATE(rhog(ngms,nrho))
+            ALLOCATE(rhog_ai_wann(ngms,nrho))
+            ALLOCATE(rhog_bj_wann(ngms,nrho))
+            ALLOCATE(delta_vg(ngms,nspin_mag))
+            ALLOCATE(delta_vg_(ngms,nspin_mag))
+            ALLOCATE(vh_rhog(ngms))
+            ALLOCATE(delta_vr(dffts%nnr,nspin_mag))
+            ALLOCATE(delta_vr_(dffts%nnr,nspin_mag))
+            ALLOCATE(rhor(dffts%nnr,nrho))
 
-            ! Compute rho_q(r) = \sum_k u^*_{k,n}(r) u_{k+q,n}(r)= sum_k [ evc_k,v(r)* evc_k+q,v(r)] 
+            IF (nrho==4) THEN
+              CALL errore('output_coulomb', 'non-collinear not implemented &
+                for coulomb matrix elements.', 1)
+            END IF
+
+            ! Compute rho_q(r) = \sum_k u^*_{k,a}(r) u_{k+q,i}(r)= sum_k [ evc_k,v(r)* evc_k+q,v(r)] 
+            ! See eq. (14) in Ref. 1
             CALL build_rhowann(rhowann)
+
+            nqs = nkstot/nspin
+            
+            DO iq=1, nqs
+            !loop over q points (see eq. 26, 28) in Ref.1
+              
+              DO awann = 1, num_wann
+                  DO iwann = 1, num_wann
+                    rhor(:,ip) = rhowann(:,awann,bwann,iq)
+                    
+                    ! transform rho_r to G-space
+                    aux(:) = rhor(:,ip)/omega
+                    CALL fwfft ('Rho', aux, dffts)  
+                    rhog_ai_wann(:,ip) = aux(dffts%nl(:))
+                    
+                    DO bwann = 1, num_wann
+                      DO jwann = 1, num_wann
+                        ! compute the wannier density in G-space
+                        rhor(:,ip) = rhowann(:,bwann,jwann,iq)
+                        CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
+                        DO is = 1, 2 !one for spin component, other for non spin component
+                          pi_q_unrelax (spin_index(is)) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ai_wann(:,1) )  
+                          pi_q_unrelax_(spin_index(is)) = weight_q * omega * SUM( CONJG(delta_vg_(:,is)) * rhog_ai_wann(:,1) )  
+                        END DO  
+                        CALL mp_sum (pi_q_unrelax,  intra_bgrp_comm)
+                        CALL mp_sum (pi_q_unrelax_, intra_bgrp_comm)
+                        Vcoulomb(:, ir, awann, iwann, bwann, jwann) = Vcoulomb(:, ir, awann, iwann, bwann, jwann) + pi_q_unrelax(:)
+
+                      
+                      ENDDO
+                    ENDDO
+                  ENDDO
+                ENDDO
+                    
+          
+
 
 
             !1) take rhowann in r-space
             !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
             ! wait: remove the xc contribution the pot, also how to treat divergence at g=0 
             !3) multiply in G-space these two quantities to get V bare 
+
+            DEALLOCATE(rhog)
+            DEALLOCATE(rhog_iwann)
+            DEALLOCATE(delta_vg)
+            DEALLOCATE(delta_vg_)
+            DEALLOCATE(vh_rhog)
+            DEALLOCATE(delta_vr)
+            DEALLOCATE(delta_vr_)
+            DEALLOCATE(rhor)
 
     
         END SUBROUTINE pw_int
@@ -212,16 +272,17 @@ MODULE two_body_integrals_paw
             ! rho_ia_q(r) = \sum_k u^*_{k,i}(r) u_{k+q,a}(r)= sum_k [ evc_k,v(r)* evc_k+q,v(r)] 
             
             USE kinds,       ONLY : DP
-            USE lsda_mod,          ONLY : nspin
-            USE units_lr,          ONLY : iuwfc
+            USE lsda_mod,             ONLY : nspin
+            USE units_lr,             ONLY : iuwfc
             USE control_kcw,          ONLY : nqstot, tmp_dir_save, num_wann, nrho, nkstot_eff, num_wann_occ
             USE control_kcw,          ONLY : evc0,  iuwfc_wann, iuwfc_wann_allk, kcw_iverbosity, iurho_wann, x_q, irvect_shifted
             USE control_kcw,          ONLY : spin_component, get_coulomb, num_R
             USE buffers,              ONLY : get_buffer 
             USE io_files,             ONLY : tmp_dir
             USE fft_base,             ONLY : dffts
-            USE klist,                ONLY : nkstot, nelec, nelup, neldw
+            USE klist,                ONLY : nkstot, xk, nelec, nelup, neldw
             USE gvecs,                ONLY : ngms
+            USE cell_base             ONLY : at, omega
             !local number of smooth G-vectors
             USE wvfct,                ONLY : npwx, nbnd
             !npwx: maximum number of PW for wavefunctions
@@ -231,11 +292,13 @@ MODULE two_body_integrals_paw
 
             IMPLICIT NONE
             LOGICAL   :: exst, exst_mem
+            INTEGER  :: iq
+            REAL(DP) :: xq(3)
             INTEGER   :: lrwfc
             INTEGER :: &
             igk_k_all(npwx,nkstot),&    ! index of G corresponding to a given index of k+G
             ngk_all(nkstot)             ! number of plane waves for each k point
-            COMPLEX (DP) :: rhowann(dffts%nnr, num_wann, nrho) 
+            COMPLEX (DP) :: rhowann(dffts%nnr, num_wann, num_wann, nrho) 
             ! rho_ia_q , Eq. (14)  
             
             !could add non-collinear case (not for now)
@@ -268,9 +331,7 @@ MODULE two_body_integrals_paw
               END IF
               !
             ENDIF
-            
-            ! ... Allocate relevant quantities needed to 
-            ALLOCATE (evc0(npwx*npol, num_wann))
+        
             ! ... Open a new buffer to store the KS states in the WANNIER gauge
             !
             iuwfc_wann = 21
@@ -297,9 +358,185 @@ MODULE two_body_integrals_paw
             !
             CALL bcast_wfc ( igk_k_all, ngk_all )
 
+            ! CALL setup_coulomb() 
+            ! dont know if needed or not 
             
-        END SUBROUTINE build_rhowann  
+            ! Start computing Wannier function
+            ALLOCATE (x_q (3, nqs), isq(nqs) )
+
+            DO iq=1, nkstot_eff
+              
+              xq = x_q(:,iq)
+
+              CALL cryst_to_cart(1, xq, at, -1)
+              WRITE( stdout, '(/,8X, 78("="))')
+              WRITE( stdout, '(  8X, "iq = ", i5)') iq
+              WRITE( stdout, '(  8X, "The Wannier density at  q = ",3F12.7, "  [Cart ]")') x_q(:,iq)
+              WRITE( stdout, '(  8X, "The Wannier density at  q = ",3F12.7, "  [Cryst]")') xq(:)
+              WRITE( stdout, '(  8X, 78("="),/)')
+              !
+              CALL compute_map_ikq_single (iq)
+              ! The map to identify which k point in the 1BZ corresponds to k+q and the G vector that produce the mapping
+              ! The results are stored in the global variable map_ikq and shift_1bz (used inside rho_of_q) 
+              ! can (should) be moved inside rho_of_q ( )
+              
+              rhowann(:,:,:,:)=ZERO
+              !! Initialize the periodic part of the wannier orbtal density at this q
+
+              CALL rho_of_q_2ind(rhowann, ngk_all, igk_k_all)
+              ! Compute the peridic part rho_q(r) of the wannier density rho(r)
+              ! rho(r)   = \sum_q exp[iqr]rho_q(r)
+              ! NB: here we use 2 indexes to compute the rho_q(r) in the 1BZ
+              
+              CALL close_buffer  ( iuwfc, 'KEEP' )
+            
+            ENDDO ! kpoints
+        
+        END SUBROUTINE build_rhowann
     
+        SUBROUTINE rho_of_q_2ind(rhowann, ngk_all, igk_k_all)
+          !! This sunroutine compute the periodic part of the Wannier density 
+          !! rho(r) = \sum_q exp[iqr]rho_q(r) 
+          !! rho_q(r) = \sum_k u^*_{k,n}(r) u_{k+q,n}(r)
+          !! The k+q is rewritten as p+G with p in the 1BZ, then u_{k+q,n}(r) = u_p(r)exp{-iGr}
+          ! Taken from KCW/src/rho_of_q.f90
+          !
+          USE kinds,                ONLY : DP
+          USE fft_base,             ONLY : dffts
+          USE fft_wave,             ONLY : invfft_wave
+          USE klist,                ONLY : nkstot, xk, igk_k, ngk, nks
+          USE mp,                   ONLY : mp_sum
+          USE control_kcw,          ONLY : evc0, iuwfc_wann, iuwfc_wann_allk, spin_component, num_wann
+          USE buffers,              ONLY : get_buffer, save_buffer
+          USE wvfct,                ONLY : npwx !, wg
+          USE noncollin_module,     ONLY : npol,nspin_mag
+          USE control_kcw,          ONLY : map_ikq, shift_1bz, nrho
+          USE cell_base,            ONLY : at
+          USE mp_pools,             ONLY : inter_pool_comm
+          USE lsda_mod,             ONLY : lsda, current_spin, isk, nspin
+          ! USE mp_world,             ONLY : mpime
+          ! 
+          !
+          IMPLICIT NONE
+          ! 
+          INTEGER :: ik, ikq, npw_k, npw_kq
+          !! Counter for the k/q points in the BZ, total number of q points and number of pw for a given k (k+q) point
+          !
+          INTEGER :: iband, jband, lrwfc, nkstot_eff
+          !! Band counter, buffer size, effective number of k points
+          !
+          COMPLEX(DP), INTENT(OUT) :: rhowann(dffts%nnr, num_wann, num_wann, nrho)
+          !! The periodic part of the wannier orbital density
+          !
+          COMPLEX(DP) ::  evc0_kq(npwx*npol, num_wann)
+          !! Auxiliary vector to store the wfc at k+q
+          !
+          REAL(DP) :: g_vect(3), xk_(3)
+          !! G vector that shift the k+q inside the 1BZ, coordinates of the k point
+          !
+          COMPLEX(DP) :: evc_k_g (npwx*npol), evc_k_r (dffts%nnr,npol), phase(dffts%nnr)
+          !! Auxiliary wfc in reciprocal and real space, the phase associated to the hift k+q-> k'
+          !
+          COMPLEX(DP) :: evc_kq_g (npwx*npol), evc_kq_r (dffts%nnr,npol)
+          !! Auxiliary wfc in reciprocal and real space
+          !
+          INTEGER, EXTERNAL :: global_kpoint_index
+          !! The global index of k-points
+          !
+          INTEGER :: global_ik, ik_eff, ip, ipp
+          !
+          INTEGER, INTENT(IN) :: &
+              igk_k_all(npwx,nkstot),&    ! index of G corresponding to a given index of k+G
+              ngk_all(nkstot)             ! number of plane waves for each k point
+          !
+        
+          !  
+          CALL start_clock ( 'rho_of_q' )
+          IF (nspin == 4) THEN
+            nkstot_eff = nkstot
+          ELSE
+            nkstot_eff = nkstot/nspin
+          ENDIF
+
+          DO ik = 1, nks
+            ! CHECK: Need to understand/think more about pool parallelization
+            ! what happen if k+q is outside the pool??
+            ! Some problem in EXX (have a look to /PW/src/exx.f90 exx_grid_init)
+            ! Solved for now with WFs Broadcast (See bcast_wfc.f90) 
+            !
+            IF ( lsda ) current_spin = isk(ik)
+            IF ( lsda .AND. current_spin /= spin_component) CYCLE
+            !
+            xk_ = xk(:,ik)
+            CALL cryst_to_cart(1, xk_, at, -1)
+            !
+        
+            !
+            global_ik = global_kpoint_index (nkstot,ik)
+            global_ik = global_ik - (spin_component -1)*nkstot_eff
+            lrwfc = num_wann*npwx*npol
+            CALL get_buffer ( evc0, lrwfc, iuwfc_wann, ik )
+            !! ... Retrive the ks function (in the Wannier Gauge)
+            !
+            ikq = map_ikq(global_ik)
+            g_vect(:) = shift_1bz(:,global_ik)
+            !! ... The index ikq in the 1BZ corresponding at the k+q, and the vector G_bar defining the shift 
+            !! ... xk(:,ikq)+G_bar = xk(:,k+q)
+            !! ... see compute_map_ikq_single.f90
+            !
+            !
+            phase(:) = 0.D0
+            CALL calculate_phase(g_vect, phase) 
+            !! ... Calculate the phase associated to the k+q-> ikq map: exp[ -i(G_bar * r) ]
+            !
+            lrwfc = num_wann * npwx * npol
+            CALL get_buffer ( evc0_kq, lrwfc, iuwfc_wann_allk, ikq )
+            !! ... Retrive the ks function (in the Wannier Gauge): 
+            !
+            DO iband = 1, num_wann
+              DO jband = 1, num_wann
+              
+                !
+                npw_k = ngk(ik)
+                evc_k_g(:) =  evc0(:,iband)
+                evc_k_r(:,:) = ZERO
+                CALL invfft_wave (npwx, npw_k, igk_k (1,ik), evc_k_g , evc_k_r )
+                !! ... The wfc in R-space at k
+                !
+                npw_kq = ngk_all(ikq)
+                evc_kq_g = evc0_kq(:,jband)
+                evc_kq_r = ZERO
+                CALL invfft_wave (npwx, npw_kq, igk_k_all (1,ikq), evc_kq_g , evc_kq_r )
+                ! ... The wfc in R-space at k' <-- k+q where k' = (k+q)-G_bar
+                ! ... evc_k+q(r) = sum_G exp[iG r] c_(k+q+G) = sum_G exp[iG r] c_k'+G_bar+G 
+                !            = exp[-iG_bar r] sum_G' exp[iG'r] c_k'+G' = exp[-iG_bar r] *evc_k'(r)
+                !
+                DO ip = 1,npol  
+                    rhowann(:,iband,jband, 1) = rhowann(:,iband,jband, 1) + conjg(evc_k_r(:,ip))*evc_kq_r(:,ip)*phase(:)/(nkstot_eff) !*wg(iband,ik)
+                END DO 
+                IF (nspin_mag==4) THEN
+                  rhowann(:,iband, jband, 2) = rhowann(:,iband,jband, 2) + (conjg(evc_k_r(:,1))*evc_kq_r(:,2)+conjg(evc_k_r(:,2)) &
+                          *evc_kq_r(:,1))*phase(:)/(nkstot_eff) !*wg(iband,ik)
+                  rhowann(:,iband, jband, 3) = rhowann(:,iband,jband, 3) + CMPLX(0.D0,1.D0, kind=DP)*(conjg(evc_k_r(:,2))*evc_kq_r(:,1)-conjg(evc_k_r(:,1)) &
+                          *evc_kq_r(:,2))*phase(:)/(nkstot_eff) !*wg(iband,ik)
+                  rhowann(:,iband, jband, 4) = rhowann(:,iband,jband, 4) + (conjg(evc_k_r(:,1))*evc_kq_r(:,1)-conjg(evc_k_r(:,2)) &
+                          *evc_kq_r(:,2))*phase(:)/(nkstot_eff) !*wg(iband,ik)
+                END IF
+                ! ... The periodic part of the wannier-orbital density in real space
+                ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]
+                ! 
+              ENDDO ! jband
+            ENDDO ! ibands
+            ! 
+          ENDDO ! kpoints
+          !
+          CALL mp_sum( rhowann, inter_pool_comm )
+          ! ... Sum up the results over k point in different pools
+          !
+          CALL stop_clock ('rho_of_q')
+          !
+
+        END SUBROUTINE rho_of_q_2ind
     
     
 END MODULE two_body_integrals_paw

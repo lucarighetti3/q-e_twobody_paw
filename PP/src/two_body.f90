@@ -28,7 +28,7 @@ PROGRAM total_integral_paw
   
   ! initialise environment
   !
-  CALL mp_startup ( )
+  CALL mp_startup ()
   !
   CALL environment_start ( 'TWO_BODY_INT' )
   !
@@ -74,7 +74,7 @@ PROGRAM total_integral_paw
 
         ! compute the total integral of the two-body system by adding the one center integral and the plane wave integral
         ! sum over k-points is done here
-            total_integral (a_bnd, b_bnd, c_bnd, d_bnd) = total_integral(a_bnd, b_bnd, c_bnd, d_bnd) + (one_center_integral + pw_integral)
+            total_integral (a_bnd, b_bnd, c_bnd, d_bnd) = total_integral(a_bnd, b_bnd, c_bnd, d_bnd) + one_center_integral + pw_integral(a_bnd, b_bnd, c_bnd, d_bnd)
 
           ENDDO
         ENDDO
