@@ -128,11 +128,11 @@ MODULE two_body_integrals_paw
                
         END SUBROUTINE compute_becpsi
         
-        SUBROUTINE pw_int(a_bnd, b_bnd, c_bnd, d_bnd)     
-            ! This subroutine calculates the plane wave integral of the two-body system
-            ! We calculate it in the WF basis at R=0 
+        SUBROUTINE pw_int(a_wann, i_wann, b_wann, j_wann, num_bands)     
+            ! This subroutine calculates the plane wave integral with 4 wfs 
+            ! We calculate it in the WF basis at R=0  
     
-            USE kinds,       ONLY : DP
+            USE kinds,                ONLY : DP
             USE control_kcw,          ONLY : nqstot, tmp_dir_save, num_wann, nrho
             USE control_kcw,          ONLY : evc0, iurho_wann, x_q, irvect_shifted
             USE control_kcw,          ONLY : spin_component, get_coulomb, num_R
@@ -154,9 +154,10 @@ MODULE two_body_integrals_paw
             COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
             !! The periodic part of the wannier orbital density
             COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
-            INTEGER, INTENT(IN)          :: awann, bwann, iwann, jwann
+            INTEGER, INTENT(IN)          :: a_wann, b_wann, i_wann, j_wann
             !indexes of wannier function
             !
+            INTEGER, INTENT(IN) :: num_bands
             REAL(DP)       :: weight_q 
             INTEGER                      :: ip
             ! index of nrho to loop over
@@ -184,11 +185,14 @@ MODULE two_body_integrals_paw
             INTEGER                      :: is, is_, is1
             INTEGER                      :: spin_index
   !
-            REAL(DP) :: pw_integral
+            REAL(DP)                     :: pw_integral(2)
             COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
             
             nrho=1
             ip=1
+            !set num_wann equal to the specified number of bands
+            num_wann = num_bands
+
             !  ... Allocate relevant quantities ...
             ! 
             ALLOCATE (rhowann ( dffts%nnr, num_wann, num_wann, nrho)) ! was * nrho
@@ -217,34 +221,28 @@ MODULE two_body_integrals_paw
             
             DO iq=1, nqs
             !loop over q points (see eq. 26, 28) in Ref.1
+            ! we are already inside a loop over wannier bands
               
-              DO awann = 1, num_wann
-                  DO iwann = 1, num_wann
-                    rhor(:,ip) = rhowann(:,awann,bwann,iq)
-                    
-                    ! transform rho_r to G-space
-                    aux(:) = rhor(:,ip)/omega
-                    CALL fwfft ('Rho', aux, dffts)  
-                    rhog_ai_wann(:,ip) = aux(dffts%nl(:))
-                    
-                    DO bwann = 1, num_wann
-                      DO jwann = 1, num_wann
-                        ! compute the wannier density in G-space
-                        rhor(:,ip) = rhowann(:,bwann,jwann,iq)
-                        CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
-                        DO is = 1, 2 !one for spin component, other for non spin component
-                          pi_q_unrelax (spin_index(is)) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ai_wann(:,1) )  
-                          pi_q_unrelax_(spin_index(is)) = weight_q * omega * SUM( CONJG(delta_vg_(:,is)) * rhog_ai_wann(:,1) )  
-                        END DO  
-                        CALL mp_sum (pi_q_unrelax,  intra_bgrp_comm)
-                        CALL mp_sum (pi_q_unrelax_, intra_bgrp_comm)
-                        Vcoulomb(:, ir, awann, iwann, bwann, jwann) = Vcoulomb(:, ir, awann, iwann, bwann, jwann) + pi_q_unrelax(:)
+              rhor(:,ip) = rhowann(:,awann,bwann,iq)
+              
+              ! transform rho_r to G-space
+              aux(:) = rhor(:,ip)/omega
+              CALL fwfft ('Rho', aux, dffts)  
+              rhog_ai_wann(:,ip) = aux(dffts%nl(:))
+              
+              
+              ! compute the wannier density in G-space
+              rhor(:,ip) = rhowann(:,bwann,jwann,iq)
+              CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
+              DO is = 1, 2 !one for spin component, other for non spin component
+                pw_integral(spin_index(is)) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ai_wann(:,1))  
+              END DO  
+              CALL mp_sum (pw_integral,  intra_bgrp_comm)
+              
+              Vcoulomb(:, awann, iwann, bwann, jwann) = Vcoulomb(:, awann, iwann, bwann, jwann) + pw_integral(:)
+              !sum over q
 
-                      
-                      ENDDO
-                    ENDDO
-                  ENDDO
-                ENDDO
+            ENDDO
                     
           
 

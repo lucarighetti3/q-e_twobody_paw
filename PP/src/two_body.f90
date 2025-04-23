@@ -18,12 +18,14 @@ PROGRAM total_integral_paw
   USE io_files,           ONLY : prefix, tmp_dir
   USE environment,        ONLY : environment_start, environment_end
   USE mp_global,          ONLY : mp_startup
-  USE kcw_readin
+  USE two_body_module     ONLY : one_center_int, pw_int  
   
   IMPLICIT NONE
   TYPE(bec_type) :: becpsi  
+  INTEGER : a_bnd, b_bnd, c_bnd, d_bnd, a_ind, b_ind, c_ind, d_ind
   
   COMPLEX(DP):: one_center_integral, pw_integral
+  INTEGER, ALLOCATABLE :: band_indexes(:)
   COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:)
   
   ! initialise environment
@@ -70,16 +72,18 @@ PROGRAM total_integral_paw
             CALL one_center_int(becpsi, a_bnd, b_bnd, c_bnd, d_bnd, one_center_integral)
 
           ! compute the plane wave integral of the two-body system
-            CALL pw_int(becpsi, band_indexes)
+            CALL pw_int(a_bnd, b_bnd, c_bnd, d_bnd, num_bands)
 
         ! compute the total integral of the two-body system by adding the one center integral and the plane wave integral
         ! sum over k-points is done here
-            total_integral (a_bnd, b_bnd, c_bnd, d_bnd) = total_integral(a_bnd, b_bnd, c_bnd, d_bnd) + one_center_integral + pw_integral(a_bnd, b_bnd, c_bnd, d_bnd)
+            total_integral (a_bnd, b_bnd, c_bnd, d_bnd) = total_integral(a_bnd, b_bnd, c_bnd, d_bnd) + one_center_integral + pw_integral
 
           ENDDO
         ENDDO
       ENDDO
     ENDDO
+  ENDDO
+
 
   ! deallocate becpsi
   CALL deallocate_bec_type(becpsi)
@@ -115,7 +119,7 @@ SUBROUTINE setup_var()
   INTEGER             :: ios 
   CHARACTER (LEN=256) :: outdir
   LOGICAL :: needwf = .TRUE.
-  INTEGER, ALLOCATABLE :: band_indexes(:)
+  
 
 
   ! define namelist, which contains the input from file

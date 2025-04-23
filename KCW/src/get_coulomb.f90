@@ -113,7 +113,7 @@ INTEGER                      :: spin_index
 ! we are already inside loops over iq and iwann
 !
 COMPLEX(DP)                  :: pi_q_unrelax(2), pi_q_relax(2), pi_q_unrelax_(2)
-REAL(DP)                     ::x_q_cryst(3)
+REAL(DP)                     :: x_q_cryst(3)
 !
 !
 ALLOCATE(rhog(ngms,nrho))
