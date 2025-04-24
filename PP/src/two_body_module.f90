@@ -130,7 +130,7 @@ MODULE two_body_integrals_paw
         
         SUBROUTINE pw_int(a_wann, i_wann, b_wann, j_wann, num_bands)     
             ! This subroutine calculates the plane wave integral with 4 wfs 
-            ! We calculate it in the WF basis at R=0  
+            ! We calculate it in the WF basis at R=0 (all other interactions between different R are zero)  
     
             USE kinds,                ONLY : DP
             USE control_kcw,          ONLY : nqstot, tmp_dir_save, num_wann, nrho
@@ -213,6 +213,7 @@ MODULE two_body_integrals_paw
                 for coulomb matrix elements.', 1)
             END IF
 
+            !1) take rhowann in r-space
             ! Compute rho_q(r) = \sum_k u^*_{k,a}(r) u_{k+q,i}(r)= sum_k [ evc_k,v(r)* evc_k+q,v(r)] 
             ! See eq. (14) in Ref. 1
             CALL build_rhowann(rhowann)
@@ -223,17 +224,19 @@ MODULE two_body_integrals_paw
             !loop over q points (see eq. 26, 28) in Ref.1
             ! we are already inside a loop over wannier bands
               
-              rhor(:,ip) = rhowann(:,awann,bwann,iq)
-              
+              rhor(:,ip) = rhowann(:,awann,bwann,iq) 
               ! transform rho_r to G-space
               aux(:) = rhor(:,ip)/omega
               CALL fwfft ('Rho', aux, dffts)  
               rhog_ai_wann(:,ip) = aux(dffts%nl(:))
               
-              
               ! compute the wannier density in G-space
               rhor(:,ip) = rhowann(:,bwann,jwann,iq)
+              !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
+              !TODO: remove the xc contribution the pot,check the divergence at g=0 
               CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
+
+              !3) multiply in G-space rho and delta_V to get V bare by summing over G 
               DO is = 1, 2 !one for spin component, other for non spin component
                 pw_integral(spin_index(is)) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ai_wann(:,1))  
               END DO  
@@ -243,15 +246,6 @@ MODULE two_body_integrals_paw
               !sum over q
 
             ENDDO
-                    
-          
-
-
-
-            !1) take rhowann in r-space
-            !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
-            ! wait: remove the xc contribution the pot, also how to treat divergence at g=0 
-            !3) multiply in G-space these two quantities to get V bare 
 
             DEALLOCATE(rhog)
             DEALLOCATE(rhog_iwann)
