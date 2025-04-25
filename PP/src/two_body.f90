@@ -26,7 +26,7 @@ PROGRAM total_integral_paw
   
   COMPLEX(DP):: one_center_integral, pw_integral
   INTEGER, ALLOCATABLE :: band_indexes(:)
-  COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:)
+  COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:), Vcoulomb(:,:,:,:)
   
   ! initialise environment
   !
@@ -50,8 +50,10 @@ PROGRAM total_integral_paw
   ALLOCATE(band_indexes(num_bands))
   band_indexes = (/ 1,2 /)
   
-  ALLOCATE(total_integral(num_bands,num_bands,num_bands,num_bands))  
+  ALLOCATE(total_integral(num_bands,num_bands,num_bands,num_bands)) 
+  ALLOCATE(Vcoulomb(num_bands,num_bands,num_bands,num_bands))  
   total_integral = 0.0_DP
+  Vcoulomb = 0.0_DP
   
   ! loop over the k-points
   DO ik = 1, nks
@@ -72,10 +74,14 @@ PROGRAM total_integral_paw
             CALL one_center_int(becpsi, a_bnd, b_bnd, c_bnd, d_bnd, one_center_integral)
 
           ! compute the plane wave integral of the two-body system
-            CALL pw_int(a_bnd, b_bnd, c_bnd, d_bnd, num_bands)
+            CALL pw_int(a_bnd, b_bnd, c_bnd, d_bnd, num_bands, pw_integral)
+
+            CALL write_coulomb()
 
         ! compute the total integral of the two-body system by adding the one center integral and the plane wave integral
         ! sum over k-points is done here
+            ! only pw_integral 
+            Vcoulomb(a_bnd, b_bnd, c_bnd, d_bnd) = Vcoulomb(a_bnd, b_bnd, c_bnd, d_bnd) + pw_integral
             total_integral (a_bnd, b_bnd, c_bnd, d_bnd) = total_integral(a_bnd, b_bnd, c_bnd, d_bnd) + one_center_integral + pw_integral
 
           ENDDO
@@ -212,6 +218,45 @@ SUBROUTINE setup_var()
          'Reading collected wavefunction,'
   ENDIF
 
-  END SUBROUTINE setup_var
+END SUBROUTINE setup_var
   
-
+SUBROUTINE write_coulomb()
+    USE kinds,                ONLY : DP
+    USE control_kcw,          ONLY : Vcoulomb, Wcoulomb
+    USE control_kcw,          ONLY : spin_component, get_coulomb, irvect_shifted
+    USE control_kcw,          ONLY : num_wann, nqstot, num_R
+    USE noncollin_module,     ONLY : nspin_mag
+    !
+    IMPLICIT NONE
+    !
+    INTEGER              ::    iun_coulomb
+    CHARACTER(len=1024)  ::    filename  
+    INTEGER              ::    iwann, jwann, ir, is
+    INTEGER              ::    spin_index
+    
+    !
+    !
+      filename = 'barecoulomb.txt'
+      iun_coulomb = 237 
+      OPEN (iun_coulomb, file = filename)
+    
+      
+      WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
+      DO awann=1, num_wann
+        DO bwann=1, num_wann
+          DO iwann=1, num_wann
+            DO jwann=1, num_wann
+              DO is = 1, nspin_mag !one for spin component, other for non spin component
+                WRITE(iun_coulomb, '(3I5, 3X, 2ES24.16)') iwann, jwann, spin_index(is), &
+                real(Vcoulomb(is, ir, jwann, iwann)), aimag(Vcoulomb(is, ir, jwann, iwann)) 
+              END DO!is
+            END DO!jwann
+          END DO!iwann
+        END DO
+      END DO
+      CLOSE(iun_coulomb)
+      !
+      !
+      iun_coulomb = 238 
+    !
+END SUBROUTINE write_coulomb

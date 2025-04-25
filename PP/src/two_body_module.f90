@@ -24,9 +24,10 @@ MODULE two_body_integrals_paw
             !! nh: number of beta functions, with angular parts, per atomic type, upf : structure contains all info on atomic pseudopotential parameters
             USE uspp,               ONLY : nkb, ofsbeta  
             !! nkb: total number of beta functions, with struct.fact., ! ofsbeta: first beta (index in the solid) for each atom 
+            USE becmod,             ONLY : bec_type
             USE io_global,          ONLY : stdout, ionode, ionode_id
             USE paw_variables,      ONLY : okpaw
-            USE paw_exx,            ONLY : PAW_init_fock_kernel
+            USE paw_exx,            ONLY : PAW_init_fock_kernel, ke
             USE paw_onecenter,      ONLY: PAW_h_potential
             USE paw_exx,            ONLY: PAW_rho_lm_ij
     
@@ -128,7 +129,7 @@ MODULE two_body_integrals_paw
                
         END SUBROUTINE compute_becpsi
         
-        SUBROUTINE pw_int(a_wann, i_wann, b_wann, j_wann, num_bands)     
+        SUBROUTINE pw_int(a_wann, i_wann, b_wann, j_wann, num_bands, pw_integral)     
             ! This subroutine calculates the plane wave integral with 4 wfs 
             ! We calculate it in the WF basis at R=0 (all other interactions between different R are zero)  
     
@@ -186,7 +187,6 @@ MODULE two_body_integrals_paw
             INTEGER                      :: spin_index
   !
             REAL(DP)                     :: pw_integral(2)
-            COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
             
             nrho=1
             ip=1
@@ -247,8 +247,8 @@ MODULE two_body_integrals_paw
 
             ENDDO
 
-            DEALLOCATE(rhog)
-            DEALLOCATE(rhog_iwann)
+            DEALLOCATE(rhog_bj_wann)
+            DEALLOCATE(rhog_ai_wann)
             DEALLOCATE(delta_vg)
             DEALLOCATE(delta_vg_)
             DEALLOCATE(vh_rhog)
