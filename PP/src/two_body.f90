@@ -6,93 +6,119 @@
 ! or http://www.gnu.org/copyleft/gpl.txt .
 !
 
-PROGRAM total_integral_paw
+PROGRAM two_body
   ! This is the program that calculates the total integral of the two-body system
   ! We calculate it in the WF basis 
 
   USE kinds,              ONLY : DP
   USE io_global,          ONLY : stdout, ionode, ionode_id
   USE becmod,             ONLY : allocate_bec_type, deallocate_bec_type, bec_type
+  USE control_kcw,        ONLY : num_wann, nrho, evc0, occ_mat, isq, x_q, iuwfc_wann, iuwfc_wann_allk
+  USE units_lr,         ONLY : iuwfc
   USE uspp,               ONLY : okvan,nkb
-  USE wvfct,              ONLY : nbnd, wg
+  USE wvfct,              ONLY : nbnd, wg, npwx
+  USE noncollin_module,     ONLY : npol
   USE io_files,           ONLY : prefix, tmp_dir
+  USE buffers,           ONLY : open_buffer, close_buffer
   USE environment,        ONLY : environment_start, environment_end
   USE mp_global,          ONLY : mp_startup
-  USE two_body_module     ONLY : one_center_int, pw_int  
+  USE mp_bands,             ONLY : intra_bgrp_comm
+  USE mp,                ONLY : mp_sum
+  USE klist,               ONLY : nkstot
+  USE fft_base,             ONLY : dffts
+  USE lsda_mod,            ONLY : nspin
+  USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann
   
   IMPLICIT NONE
   TYPE(bec_type) :: becpsi  
-  INTEGER : a_bnd, b_bnd, c_bnd, d_bnd, a_ind, b_ind, c_ind, d_ind
+  COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
+      !! The periodic part of the wannier orbital density
+  INTEGER :: i_bnd, j_bnd, a_bnd, b_bnd, i_ind, j_ind, a_ind, b_ind
   
-  COMPLEX(DP):: one_center_integral, pw_integral
+  COMPLEX(DP):: one_center_integral(2), pw_integral(2)
   INTEGER, ALLOCATABLE :: band_indexes(:)
-  COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:), Vcoulomb(:,:,:,:)
+  INTEGER :: iq, nqs, num_bands
+  COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:,:), Vintegral(:,:,:,:,:)
   
   ! initialise environment
   !
   CALL mp_startup ()
   !
   CALL environment_start ( 'TWO_BODY_INT' )
+ 
   !
-  CALL setup_var()
+  CALL setup_two_body(num_bands)
   ! read the variables from the input file
-  ! and setup all the kcw varibales needed for the calculation
-
-
-  ! compute the overlap between the projectors and the pseudo wavefunctions (PW part) : becpsi(nbeta,nbnd)
-  !! \(\langle\beta|\phi\rangle\)
+  ! and setup all the PW and KCW variables needed for the calculation
+  ALLOCATE(band_indexes(num_bands))
+  band_indexes = (/ 1, 2, 3, 4/)
+  ALLOCATE(rhowann(dffts%nnr, num_bands, num_bands, nrho))
+  rhowann(:,:,:,:) = (0.D0, 0.D0)
 
   ! Allocate the overlap becpsi
-  CALL allocate_bec_type( nkb, nbnd, becpsi )
+  CALL allocate_bec_type( nkb, num_bands, becpsi )
 
   ! allow this to be specified in the input file
-  ! indexes of the integral 
-  ALLOCATE(band_indexes(num_bands))
-  band_indexes = (/ 1,2 /)
-  
-  ALLOCATE(total_integral(num_bands,num_bands,num_bands,num_bands)) 
-  ALLOCATE(Vcoulomb(num_bands,num_bands,num_bands,num_bands))  
-  total_integral = 0.0_DP
-  Vcoulomb = 0.0_DP
-  
-  ! loop over the k-points
-  DO ik = 1, nks
-    CALL compute_becpsi(ik, becpsi)
+  ! indexes of the integral   
+  ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
+  ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
+  total_integral = (0.D0, 0.D0)
+  Vintegral = (0.D0, 0.D0)
+
+
+  nqs = nkstot/nspin
+
+  ! loop over the q-points
+  DO iq = 1, nqs
     
+    CALL build_rhowann(rhowann, iq, num_bands)
+    !CALL compute_becpsi(becpsi, iq, num_bands)
     ! loop over the band indexes
-    DO a_ind = 1, num_bands
-      a_bnd = band_indexes(a_ind)
-      DO b_ind = 1, num_bands
-        b_bnd = band_indexes(b_ind)
-        DO c_ind = 1, num_bands
-          c_bnd = band_indexes(c_ind) 
-          DO d_ind = 1, num_bands
-            d_bnd = band_indexes(d_ind)
+    DO i_ind = 1, num_bands
+      i_bnd = band_indexes(i_ind)
+      DO j_ind = 1, num_bands
+        j_bnd = band_indexes(j_ind)
+        DO a_ind = 1, num_bands
+          a_bnd = band_indexes(a_ind) 
+          DO b_ind = 1, num_bands
+            b_bnd = band_indexes(b_ind)
 
-            WRITE( stdout, '(5x,A,I4,A,I4)') 'computing integral for ik=', ik, ' a_bnd=', a_bnd
-          ! compute the one center integral of the two-body system: Vˆ1 - \tilde{V}ˆ1
-            CALL one_center_int(becpsi, a_bnd, b_bnd, c_bnd, d_bnd, one_center_integral)
+            WRITE( stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing integral for q=', iq, ' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
+            ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
+            !CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
 
-          ! compute the plane wave integral of the two-body system
-            CALL pw_int(a_bnd, b_bnd, c_bnd, d_bnd, num_bands, pw_integral)
+            ! compute the plane wave integral of the two-body system
+            CALL pw_int(iq, rhowann, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
 
-            CALL write_coulomb()
+            ! compute the total integral of the two-body system by adding the one center and the plane wave integral
 
-        ! compute the total integral of the two-body system by adding the one center integral and the plane wave integral
-        ! sum over k-points is done here
-            ! only pw_integral 
-            Vcoulomb(a_bnd, b_bnd, c_bnd, d_bnd) = Vcoulomb(a_bnd, b_bnd, c_bnd, d_bnd) + pw_integral
-            total_integral (a_bnd, b_bnd, c_bnd, d_bnd) = total_integral(a_bnd, b_bnd, c_bnd, d_bnd) + one_center_integral + pw_integral
+            Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
+            total_integral (:,i_bnd, j_bnd, a_bnd, b_bnd) = total_integral(:,i_bnd, j_bnd, a_bnd, b_bnd) 
+                                                            !+ one_center_integral(:) + pw_integral(:)
+          END DO
+        END DO
+      END DO
+    END DO
+  END DO
+      
+  ! !sum over different k-points pools
+  ! CALL mp_sum (Vintegral,  intra_bgrp_comm)
 
-          ENDDO
-        ENDDO
-      ENDDO
-    ENDDO
-  ENDDO
 
+  ! CALL write_coulomb(Vintegral, num_bands)
 
-  ! deallocate becpsi
-  CALL deallocate_bec_type(becpsi)
+  ! ! deallocate becpsi
+  ! CALL deallocate_bec_type(becpsi)
+  ! DEALLOCATE(rhowann)
+  
+  ! !DEALLOCATE (unimatrx)
+  ! !DEALLOCATE (unimatrx_opt)
+
+  ! !close all the opened buffers 
+  ! CALL close_buffer  (iuwfc, 'delete')
+  ! CALL close_buffer  (iuwfc_wann_allk,'delete')
+  ! CALL close_buffer  (iuwfc_wann,'delete')
+
 
   !DEALLOCATE(total_integral)
 
@@ -100,11 +126,12 @@ PROGRAM total_integral_paw
   !
   CALL stop_pp
 
-END PROGRAM total_integral_paw
+END PROGRAM two_body
 
 
-SUBROUTINE setup_var()
+SUBROUTINE setup_two_body(num_bands)
   ! This subroutine initializes and read the variables used in the program
+  !It also opens the wfn buffer 
   ! It is called at the beginning of the program
   USE kinds,              ONLY : DP
   USE io_global,          ONLY : stdout, ionode, ionode_id
@@ -114,17 +141,27 @@ SUBROUTINE setup_var()
   USE mp_pools,           ONLY : npool
   USE mp,                ONLY : mp_bcast
   USE control_lr,         ONLY : lrpa
-
-  USE control_kcw
-  USE kcw_readin
+  USE input_parameters,     ONLY :assume_isolated
+  USE units_lr,          ONLY : iuwfc
+  USE control_kcw         
+  USE control_flags,        ONLY : io_level
+  USE buffers,           ONLY : open_buffer, close_buffer
+  USE klist,             ONLY : nelec, nelup, neldw, nkstot
+  USE lsda_mod,          ONLY : nspin
+  USE wvfct,              ONLY : nbnd, npwx
+  USE noncollin_module,   ONLY : npol
+  
 
   IMPLICIT NONE 
   
-  INTEGER :: num_bands
+  INTEGER, INTENT(OUT) :: num_bands
   CHARACTER(LEN=256), EXTERNAL :: trimcheck
   INTEGER             :: ios 
   CHARACTER (LEN=256) :: outdir
   LOGICAL :: needwf = .TRUE.
+  INTEGER   :: lrwfc
+  INTEGER   :: nqs
+  LOGICAL   :: exst, exst_mem
   
 
 
@@ -132,6 +169,9 @@ SUBROUTINE setup_var()
   NAMELIST / two_body_int / outdir, prefix, num_bands, read_unitary_matrix, &
                             kcw_iverbosity,l_vcut, assume_isolated, spin_component, & 
                             mp1, mp2, mp3, lrpa, io_sp, io_real_space, irr_bz, use_wct, get_coulomb
+
+  NAMELIST / wannier /  num_wann_occ, num_wann_emp, have_empty, has_disentangle, &
+                            seedname, check_ks, l_unique_manifold
 !
 
   !! outdir          : directory where input, output, temporary files reside 
@@ -140,7 +180,7 @@ SUBROUTINE setup_var()
   !! kcw_iverbosity  : level of verbosity. Form 0 (only relevant infos) to 2 (almost everything) 
   !! l_vcut          : IF true the Gygi-Baldereschi scheme is used to deal with the q->0 divergence in the Coulomb integrals
   !! assume_isolated : scheme to deal with the long rage of Coulomnb for isolated systems (as in PWscf)
-  !! spin_component  : set the spin component we are looking at (same as the one from Wannir90) 
+  !! spin_component  : set the spin component we are looking at (same as the one from Wannier90) 
   !! mp*             : Monhkost-Pack grid, need to be consistent with PW and W90
   !! lrpa            : If true the response of the system is evaluated at the RPA level (no xc contribution) 
   !! get_coulomb     : TRUE triggers the calculation of the HXC kernel matrix elements. 
@@ -148,6 +188,17 @@ SUBROUTINE setup_var()
   !! use_wct         : When irr_bz=.true., it allows to check a symmetry is respected upon a translation into a unit cell  with R=/0
   !! io_sp           : write/read wannier orbital densities in single precision to save disk space
   !! io_real_space   : write/read wannier orbital densities in real space (space consuming but more robust when restart)
+
+  !### WANNIER 
+  !! seedname        : seedname for the Wannier calculation
+  !! num_wann_occ    : number of occupied wannier
+  !! num_wann_emp    : number of empty wannier
+  !! have_empty      : TRUE if want to compute empty states 
+  !! has_disentangle : TRUE if Wannier functions are generated after a disentangle procedure 
+  !! l_unique_manifold : TRUE if a unique wannierization was performed for occupied and empty states (use with caution). 
+  !! check_ks        : if TRUE a check of the KS hamiltonian build on the Wannier representation is performed (eigenvalues
+  !!                   are compared to the original one from PW.
+  !
 
   CALL get_environment_variable( 'ESPRESSO_TMPDIR', outdir )
   IF ( trim( outdir ) == ' ' ) outdir = './'
@@ -167,6 +218,14 @@ SUBROUTINE setup_var()
   io_real_space       = .FALSE.
   irr_bz              = .FALSE.
   use_wct             = .FALSE.
+  have_empty          =.FALSE.
+  has_disentangle     =.FALSE.
+  seedname            = 'wann'
+  num_wann_occ        = 0
+  num_wann_emp        = 0
+  check_ks            = .FALSE.
+  l_unique_manifold   = .TRUE.
+
   !
   !
   IF ( ionode )  THEN
@@ -176,20 +235,21 @@ SUBROUTINE setup_var()
      READ (5, two_body_int, iostat = ios)
      !
      tmp_dir = trimcheck (outdir)
+     CALL mp_bcast (ios, ionode_id, intra_image_comm )
+      IF (ios /= 0) CALL errore ('total_integral_paw', 'reading two_body_int namelist', abs (ios) )
      !
   ENDIF
   !
-  !
-    !
-  CALL mp_bcast (ios, ionode_id, intra_image_comm )
-  IF (ios /= 0) CALL errore ('total_integral_paw', 'reading two_body_int namelist', abs (ios) )
+  IF (ionode ) READ( 5, WANNIER, IOSTAT = ios )
+  CALL mp_bcast(ios, ionode_id, intra_image_comm)
+  CALL errore( 'kcw_readin', 'reading WANNIER namelist', ABS( ios ) )
 
    !
    ! ... Broadcast variables
    !
   CALL mp_bcast( tmp_dir, ionode_id, intra_image_comm )
   CALL mp_bcast( prefix, ionode_id, intra_image_comm )
-  CALL mp_bcast( outdir_old,ionode_id, intra_image_comm )
+  CALL mp_bcast( outdir,ionode_id, intra_image_comm )
   CALL mp_bcast( num_bands,ionode_id, intra_image_comm )
   CALL mp_bcast( read_unitary_matrix, ionode_id, intra_image_comm )
   CALL mp_bcast( kcw_iverbosity, ionode_id, intra_image_comm )
@@ -205,24 +265,83 @@ SUBROUTINE setup_var()
   CALL mp_bcast( irr_bz, ionode_id, intra_image_comm )
   CALL mp_bcast( use_wct, ionode_id, intra_image_comm )
   CALL mp_bcast( get_coulomb, ionode_id, intra_image_comm )
+  CALL mp_bcast( seedname, ionode_id, intra_image_comm )
+  CALL mp_bcast( num_wann_occ, ionode_id, intra_image_comm )
+  CALL mp_bcast( num_wann_emp, ionode_id, intra_image_comm )
+  CALL mp_bcast( have_empty, ionode_id, intra_image_comm )  
+  CALL mp_bcast( has_disentangle, ionode_id, intra_image_comm )
+  CALL mp_bcast( l_unique_manifold, ionode_id, intra_image_comm )
+  CALL mp_bcast( check_ks, ionode_id, intra_image_comm )
+  !
 
   
   !INTIALIZATION of variables
   ! Reads xml data file produced by pw.x, performs initializations related to the contents of the xml file
   ! If needwf=.true performs wavefunction-related initialization as well
-  CALL read_file_new ( needwf )
+  CALL read_file ( needwf )
 
-  IF ( wfc_is_collected ) THEN
-    ! Read the collected wavefunction
-    WRITE( stdout, '(5x,A)') &
-         'Reading collected wavefunction,'
+  !... Open buffers for the KS and eventualy the minimizing WFCs 
+      ! 
+  iuwfc = 20; lrwfc = nbnd * npwx * npol; io_level = 1
+  CALL open_buffer (iuwfc, 'wfc', lrwfc, io_level, exst_mem, exst, tmp_dir)
+  !
+  IF (.NOT.exst.AND..NOT.exst_mem) &
+        CALL errore ('kcw_setup', 'file '//trim(prefix)//'.wfc not found', 1)
+  !
+  if (kcw_iverbosity .gt. 1) &
+        WRITE(stdout,'(/,5X, "INFO: Buffer for KS wfcs, OPENED")')
+  
+  ! Read the wannier unitary rotation matrix
+  IF (read_unitary_matrix) THEN 
+    !
+    CALL read_wannier ( )
+    if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Unitary matrix, READ from file")')
+    !
+  ELSE
+    !
+    num_wann = nbnd
+    num_wann_occ = nint (nelec)/2 ! spin upolarized
+    IF (nspin==2) THEN 
+      num_wann_occ = nint (nelup) ! Assuming insulating
+      IF (spin_component == 2) num_wann_occ = nint (neldw) ! Assuming insulating
+    END IF
+    !
   ENDIF
 
-END SUBROUTINE setup_var
+  ! ... Open a new buffer to store the KS states in the WANNIER gauge
+  !
+  iuwfc_wann = 21
+  io_level = 1
+  lrwfc = num_wann * npwx * npol
+  CALL open_buffer ( iuwfc_wann, 'wfc_wann', lrwfc, io_level, exst )
+  if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Buffer for WFs, OPENED")')
+  !
+  ! ... Open an other buffer for the KS states in the WANNIER gauge which contains
+  !     all the k points (not just the one in this pool). This is needed for each k-point 
+  !     to have access to all the other k-points. MEMORY INTENSE
+  !
+  iuwfc_wann_allk = 210
+  io_level = 1
+  lrwfc = num_wann * npwx * npol
+  CALL open_buffer ( iuwfc_wann_allk, 'wfc_wann_allk', lrwfc, io_level, exst )
+  !
+  if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Buffer for WFs ALL-k, OPENED")')
+  ! ... Rotate the KS state to the localized gauge nd save on a buffer
   
-SUBROUTINE write_coulomb()
+  ALLOCATE ( occ_mat (num_wann, num_wann, nkstot) )
+  ! needed for not crashing KCW, but not used
+  occ_mat= 0.0_DP
+
+  ALLOCATE (evc0(npwx*npol, num_wann) )
+  nqs = nkstot/nspin
+  ALLOCATE (x_q (3, nqs), isq(nqs) )
+  !
+  CALL rotate_ks () 
+      
+END SUBROUTINE setup_two_body
+  
+SUBROUTINE write_coulomb(Vintegral, num_bands)
     USE kinds,                ONLY : DP
-    USE control_kcw,          ONLY : Vcoulomb, Wcoulomb
     USE control_kcw,          ONLY : spin_component, get_coulomb, irvect_shifted
     USE control_kcw,          ONLY : num_wann, nqstot, num_R
     USE noncollin_module,     ONLY : nspin_mag
@@ -230,33 +349,34 @@ SUBROUTINE write_coulomb()
     IMPLICIT NONE
     !
     INTEGER              ::    iun_coulomb
+    INTEGER, INTENT(IN)  ::    num_bands
     CHARACTER(len=1024)  ::    filename  
-    INTEGER              ::    iwann, jwann, ir, is
-    INTEGER              ::    spin_index
+    INTEGER              ::    i_bnd, j_bnd, a_bnd, b_bnd, is
+    COMPLEX(DP), INTENT(IN)      ::    Vintegral(2, num_bands, num_bands, num_bands, num_bands) 
     
     !
-    !
-      filename = 'barecoulomb.txt'
-      iun_coulomb = 237 
-      OPEN (iun_coulomb, file = filename)
+    num_wann = num_bands
+    filename = 'barecoulomb.txt'
+    iun_coulomb = 237 
+    OPEN (iun_coulomb, file = filename)
+  
     
-      
-      WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
-      DO awann=1, num_wann
-        DO bwann=1, num_wann
-          DO iwann=1, num_wann
-            DO jwann=1, num_wann
-              DO is = 1, nspin_mag !one for spin component, other for non spin component
-                WRITE(iun_coulomb, '(3I5, 3X, 2ES24.16)') iwann, jwann, spin_index(is), &
-                real(Vcoulomb(is, ir, jwann, iwann)), aimag(Vcoulomb(is, ir, jwann, iwann)) 
-              END DO!is
-            END DO!jwann
-          END DO!iwann
-        END DO
-      END DO
-      CLOSE(iun_coulomb)
-      !
-      !
-      iun_coulomb = 238 
+    !WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
+    DO i_bnd=1, num_bands
+      DO j_bnd=1, num_bands
+        DO a_bnd=1, num_bands
+          DO b_bnd=1, num_bands
+            DO is = 1, nspin_mag !one for spin component, other for non spin component
+              WRITE(iun_coulomb, '(3I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
+              real(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)), aimag(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)) 
+            END DO!is
+          END DO!bwann
+        END DO! a_wann
+      END DO ! jwann
+    END DO ! iwann
+    CLOSE(iun_coulomb)
+    !
+    !
+    iun_coulomb = 238 
     !
 END SUBROUTINE write_coulomb

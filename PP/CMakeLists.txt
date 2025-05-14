@@ -27,7 +27,7 @@ set(src_pp
     src/paw_postproc.f90
     src/projections_mod.f90
     src/projwfc_box.f90
-    src/two_body_module.f90
+    src/two_body_int_mod.f90
     src/punch_plot.f90
     src/punch_rism.f90
     src/read_proj.f90
@@ -62,12 +62,16 @@ target_link_libraries(qe_pp
     PRIVATE
         qe_openmp_fortran
         qe_pw
+        qe_kcw
+        qe_lr_modules
         qe_modules
         qe_fftx
         qe_upflib
         qe_lax
         qe_xclib
-        qe_kcw)
+        )
+
+add_dependencies(qe_pp qe_kcw qe_lr_modules)
 
 ###########################################################
 # pp.x
@@ -243,12 +247,15 @@ target_link_libraries(qe_pp_two_body_exe
     PRIVATE
         qe_pw
         qe_kcw
+        qe_lr_modules
         qe_modules
         qe_pp
         qe_lax
         qe_fftx
         qe_upflib
-        qe_lapack)
+        qe_lapack
+        )
+
 
 ###########################################################
 # pw2wannier90.x

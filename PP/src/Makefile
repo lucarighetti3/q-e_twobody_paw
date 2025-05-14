@@ -45,6 +45,7 @@ solvdens.o \
 stm.o \
 stop_pp.o \
 sum_band_kin.o \
+two_body_int_mod.o \
 sym_band.o \
 vasp_read_chgcar_mod.o \
 vasp_xml_module.o \
