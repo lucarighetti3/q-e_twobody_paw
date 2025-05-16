@@ -27,12 +27,12 @@ PROGRAM two_body
   USE klist,               ONLY : nkstot
   USE fft_base,             ONLY : dffts
   USE lsda_mod,            ONLY : nspin
-  USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann
+  USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann, rhowann
   
   IMPLICIT NONE
   TYPE(bec_type) :: becpsi  
-  COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
-      !! The periodic part of the wannier orbital density
+  ! COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
+  !     !! The periodic part of the wannier orbital density
   INTEGER :: i_bnd, j_bnd, a_bnd, b_bnd, i_ind, j_ind, a_ind, b_ind
   
   COMPLEX(DP):: one_center_integral(2), pw_integral(2)
@@ -52,8 +52,12 @@ PROGRAM two_body
   ! and setup all the PW and KCW variables needed for the calculation
   ALLOCATE(band_indexes(num_bands))
   band_indexes = (/ 1, 2, 3, 4/)
+
+  !needed only for non collinear
+  nrho = 1
+
   ALLOCATE(rhowann(dffts%nnr, num_bands, num_bands, nrho))
-  rhowann(:,:,:,:) = (0.D0, 0.D0)
+  rhowann = CMPLX(0.D0, 0.D0, kind=DP)
 
   ! Allocate the overlap becpsi
   CALL allocate_bec_type( nkb, num_bands, becpsi )
@@ -71,7 +75,7 @@ PROGRAM two_body
   ! loop over the q-points
   DO iq = 1, nqs
     
-    CALL build_rhowann(rhowann, iq, num_bands)
+    CALL build_rhowann(iq, num_bands)
     !CALL compute_becpsi(becpsi, iq, num_bands)
     ! loop over the band indexes
     DO i_ind = 1, num_bands
@@ -88,7 +92,7 @@ PROGRAM two_body
             !CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
 
             ! compute the plane wave integral of the two-body system
-            CALL pw_int(iq, rhowann, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
+            CALL pw_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
 
             ! compute the total integral of the two-body system by adding the one center and the plane wave integral
 
@@ -101,23 +105,23 @@ PROGRAM two_body
     END DO
   END DO
       
-  ! !sum over different k-points pools
-  ! CALL mp_sum (Vintegral,  intra_bgrp_comm)
+  !sum over different k-points pools
+  CALL mp_sum (Vintegral,  intra_bgrp_comm)
 
 
-  ! CALL write_coulomb(Vintegral, num_bands)
+  CALL write_coulomb(Vintegral, num_bands)
 
-  ! ! deallocate becpsi
-  ! CALL deallocate_bec_type(becpsi)
-  ! DEALLOCATE(rhowann)
+  ! deallocate becpsi
+  CALL deallocate_bec_type(becpsi)
+  DEALLOCATE(rhowann)
   
-  ! !DEALLOCATE (unimatrx)
-  ! !DEALLOCATE (unimatrx_opt)
+  !DEALLOCATE (unimatrx)
+  !DEALLOCATE (unimatrx_opt)
 
-  ! !close all the opened buffers 
-  ! CALL close_buffer  (iuwfc, 'delete')
-  ! CALL close_buffer  (iuwfc_wann_allk,'delete')
-  ! CALL close_buffer  (iuwfc_wann,'delete')
+  !close all the opened buffers 
+  CALL close_buffer  (iuwfc, 'delete')
+  CALL close_buffer  (iuwfc_wann_allk,'delete')
+  CALL close_buffer  (iuwfc_wann,'delete')
 
 
   !DEALLOCATE(total_integral)
@@ -367,7 +371,7 @@ SUBROUTINE write_coulomb(Vintegral, num_bands)
         DO a_bnd=1, num_bands
           DO b_bnd=1, num_bands
             DO is = 1, nspin_mag !one for spin component, other for non spin component
-              WRITE(iun_coulomb, '(3I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
+              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
               real(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)), aimag(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)) 
             END DO!is
           END DO!bwann

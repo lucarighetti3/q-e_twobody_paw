@@ -4,7 +4,10 @@ MODULE two_body_int
   USE noncollin_module,     ONLY : npol
 
   IMPLICIT NONE
-  COMPLEX(KIND=8), PARAMETER :: ZERO = (0.D0, 0.D0)
+  COMPLEX(KIND=DP), PARAMETER :: ZERO = (0.D0, 0.D0)
+
+  COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
+  !! The periodic part of the wannier orbital density
 
 CONTAINS
   ! Procedures and functions go here
@@ -141,7 +144,7 @@ CONTAINS
           
   END SUBROUTINE compute_becpsi
   
-  SUBROUTINE pw_int(iq, rhowann, i_wann, j_wann, a_wann, b_wann, num_bands, pw_integral)     
+  SUBROUTINE pw_int(iq, i_wann, j_wann, a_wann, b_wann, num_bands, pw_integral)     
       ! This subroutine calculates the plane wave integral with 4 wfs 
       ! We calculate it in the WF basis at R=0 (all other interactions between different R are zero)  
 
@@ -169,8 +172,6 @@ CONTAINS
       !! index of q points in the BZ, 
       INTEGER :: nqs
       !! nqs: total number of q points 
-      COMPLEX(DP) :: rhowann(dffts%nnr, num_wann, num_wann, nrho)
-      !! The periodic part of the wannier orbital density
       COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
       INTEGER, INTENT(IN)          :: i_wann, j_wann, a_wann, b_wann
       !indexes of wannier function
@@ -227,12 +228,6 @@ CONTAINS
           for coulomb matrix elements.', 1)
       END IF
 
-      !1) take rhowann in r-space
-      ! Compute rho_q(r) = \sum_k u^*_{k,a}(r) u_{k+q,i}(r)= sum_k [ evc_k,v(r)* evc_k+q,v(r)] 
-      ! for a single q point in the main loop
-      ! See eq. (14) in Ref. 1
-      !CALL build_rhowann(rhowann, iq)
-      
       !we are already inside a loop over q points (see eq. 26, 28) in Ref.1
       !we are already inside a loop over wannier bands
         
@@ -244,12 +239,13 @@ CONTAINS
       
       ! compute the wannier density in G-space
       rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
+
       !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
       !TODO: remove the xc contribution the pot,check the divergence at g=0 
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
-      DO is = 1, 2 !one for spin component, other for non spin component
+      DO is = 1, nspin_mag !one for spin component, other for non spin component
         ! do not taken into account different spin correctly !!!! 
         pw_integral(is) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ia_wann(:,ip))  
       ENDDO
@@ -265,10 +261,11 @@ CONTAINS
 
   END SUBROUTINE pw_int
 
-  SUBROUTINE build_rhowann (rhowann, iq, num_bands)
+  SUBROUTINE build_rhowann (iq, num_bands)
       ! This subroutine builds the wannier density in r-space
       ! rho_ia_q(r) = \sum_k u^*_{k,i}(r) u_{k+q,a}(r)= sum_k [ evc_k,v(r)* evc_k+q,v(r)] 
       ! for each q point in the main loop  
+      ! See eq. (14) in Ref. 1
       
       USE kinds,       ONLY : DP
       USE lsda_mod,             ONLY : nspin
@@ -300,7 +297,6 @@ CONTAINS
       INTEGER   :: lrwfc
       INTEGER :: igk_k_all(npwx,nkstot), ngk_all(nkstot) 
       ! index of G corresponding to a given index of k+G, ! number of plane waves for each k point
-      COMPLEX (DP) :: rhowann(dffts%nnr, num_bands, num_bands, nrho) 
       ! rho_ia_q , Eq. (15)  
       
       !could add non-collinear case (not for now)
@@ -326,16 +322,19 @@ CONTAINS
       WRITE( stdout, '(  8X, "iq = ", i5)') iq
       WRITE( stdout, '(  8X, "The Wannier density at  q = ",3F12.7, "  [Cart ]")') xq(:)
       WRITE( stdout, '(  8X, 78("="),/)')
+
+      IF (.not. allocated(rhowann)) then
+            print *, "rhowann is not allocated!"
+            return
+      ENDIF
         !
       CALL compute_map_ikq_single (iq)
       ! The map to identify which k point in the 1BZ corresponds to k+q and the G vector that produce the mapping
       ! The results are stored in the global variable map_ikq and shift_1bz (used inside rho_of_q) 
       ! can (should) be moved inside rho_of_q ( )
       
-      !rhowann(:,:,:,:)=ZERO
-      !! Initialize the periodic part of the wannier orbtal density at this q
 
-      CALL rho_of_q_2ind(rhowann, ngk_all, igk_k_all)
+      CALL rho_of_q_2ind(ngk_all, igk_k_all)
       ! Compute the peridic part rho_q(r) of the wannier density rho(r)
       ! rho(r)   = \sum_q exp[iqr]rho_q(r)
       ! NB: here we use 2 indexes to compute the rho_q(r) in the 1BZ
@@ -343,7 +342,7 @@ CONTAINS
   
   END SUBROUTINE build_rhowann
 
-  SUBROUTINE rho_of_q_2ind(rhowann, ngk_all, igk_k_all)
+  SUBROUTINE rho_of_q_2ind(ngk_all, igk_k_all)
     !! This sunroutine compute the periodic part of the Wannier density 
     !! rho(r) = \sum_q exp[iqr]rho_q(r) 
     !! rho_q(r) = \sum_k u^*_{k,n}(r) u_{k+q,n}(r)
@@ -353,6 +352,7 @@ CONTAINS
     USE kinds,                ONLY : DP
     USE fft_base,             ONLY : dffts
     USE fft_wave,             ONLY : invfft_wave
+    USE fft_interfaces,       ONLY : invfft
     USE klist,                ONLY : nkstot, xk, igk_k, ngk, nks
     USE mp,                   ONLY : mp_sum
     USE control_kcw,          ONLY : evc0, iuwfc_wann, iuwfc_wann_allk, spin_component, num_wann, kcw_iverbosity
@@ -369,15 +369,13 @@ CONTAINS
     !
     IMPLICIT NONE
     ! 
-    INTEGER :: ik, ikq, npw_k, npw_kq
+    INTEGER :: ik, ikq, npw_k, npw_kq, ig
     !! Counter for the k/q points in the BZ, total number of q points and number of pw for a given k (k+q) point
     !
     INTEGER :: iband, jband, lrwfc, nkstot_eff
     !! Band counter, buffer size, effective number of k points
     !
-    COMPLEX(DP) :: rhowann(dffts%nnr, num_wann, num_wann, nrho)
-    !! The periodic part of the wannier orbital density
-    !
+    
     COMPLEX(DP) ::  evc0_kq(npwx*npol, num_wann)
     !! Auxiliary vector to store the wfc at k+q
     !
@@ -399,7 +397,6 @@ CONTAINS
         igk_k_all(npwx,nkstot),&    ! index of G corresponding to a given index of k+G
         ngk_all(nkstot)             ! number of plane waves for each k point
     !
-    
     !  
     CALL start_clock ( 'rho_of_q' )
     IF (nspin == 4) THEN
@@ -444,6 +441,8 @@ CONTAINS
       !
 
       if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Computing density with 2 indexes")')
+      if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "ik :", I4)') ik
+
 
       DO iband = 1, num_wann
         npw_k = ngk(ik)
@@ -460,26 +459,17 @@ CONTAINS
           evc_kq_r(:,:) = ZERO
 
           CALL invfft_wave (npwx, npw_kq, igk_k_all(:,ikq), evc_kq_g , evc_kq_r )
-          
           ! ... The wfc in R-space at k' <-- k+q where k' = (k+q)-G_bar
           ! ... evc_k+q(r) = sum_G exp[iG r] c_(k+q+G) = sum_G exp[iG r] c_k'+G_bar+G 
           !            = exp[-iG_bar r] sum_G' exp[iG'r] c_k'+G' = exp[-iG_bar r] *evc_k'(r)
+
           ip =1 
           !DO ip = 1,npol  
-          rhowann(:,iband,jband, 1) = rhowann(:,iband,jband, 1) + conjg(evc_k_r(:,ip))*evc_kq_r(:,ip)*phase(:)/(nkstot_eff)
-              !*wg(iband,ik)
+          rhowann(:,iband,jband, 1) = rhowann(:,iband,jband, 1) + conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
           !END DO 
-          ! IF (nspin_mag==4) THEN
-          !   rhowann(:,iband, jband, 2) = rhowann(:,iband,jband, 2) + (conjg(evc_k_r(:,1))*evc_kq_r(:,2)+conjg(evc_k_r(:,2)) &
-          !           *evc_kq_r(:,1))*phase(:)/(nkstot_eff) !*wg(iband,ik)
-          !   rhowann(:,iband, jband, 3) = rhowann(:,iband,jband, 3) + CMPLX(0.D0,1.D0, kind=DP) &
-          !           *(conjg(evc_k_r(:,2))*evc_kq_r(:,1)-conjg(evc_k_r(:,1)) *evc_kq_r(:,2))*phase(:)/(nkstot_eff) !*wg(iband,ik)
-          !   rhowann(:,iband, jband, 4) = rhowann(:,iband,jband, 4) + (conjg(evc_k_r(:,1))*evc_kq_r(:,1)-conjg(evc_k_r(:,2)) &
-          !           *evc_kq_r(:,2))*phase(:)/(nkstot_eff) !*wg(iband,ik)
-          ! END IF
           ! ... The periodic part of the wannier-orbital density in real space
-          ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]
-          ! 
+          ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]        
+
         ENDDO ! jband
       ENDDO ! ibands
       ! 
@@ -488,8 +478,6 @@ CONTAINS
     CALL mp_sum( rhowann, inter_pool_comm )
     ! ... Sum up the results over k point in different pools
     !
-    
-    ! ... Deallocate the auxiliary wfns
     CALL stop_clock ('rho_of_q')
     !
 
