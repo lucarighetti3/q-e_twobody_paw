@@ -43,7 +43,7 @@ CONTAINS
       TYPE(bec_type) :: becpsi 
       !! \(\langle\beta|\phi\rangle\)
       
-      COMPLEX(DP), INTENT(OUT):: one_center_integral (2)
+      COMPLEX(DP), INTENT(OUT):: one_center_integral (:)
 
       ! ... local variables
       INTEGER, INTENT(IN) :: num_bands
@@ -156,6 +156,7 @@ CONTAINS
       USE mp_bands,             ONLY : intra_bgrp_comm
       USE mp,                   ONLY : mp_sum
       USE io_files,             ONLY : tmp_dir
+      USE io_global,            ONLY : stdout
       USE fft_base,             ONLY : dffts
       USE klist,                ONLY : nkstot
       USE lsda_mod,             ONLY : nspin
@@ -180,8 +181,7 @@ CONTAINS
       REAL(DP)       :: weight_q 
       INTEGER                      :: ip
       ! index of nrho to loop over
-      INTEGER                      :: ir
-      !index of thhe R vector
+      
       COMPLEX(DP)               :: aux(dffts%nnr)
       ! ... auxiliary vectors
       !quantities needed for computing bare_pot for (rho_bj)*
@@ -200,11 +200,10 @@ CONTAINS
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
       COMPLEX(DP), ALLOCATABLE     :: rhor(:,:)
       ! ... periodic part of wannier density in r-space
-      INTEGER                      :: lrrho
-      INTEGER                      :: is, is_, is1
+      INTEGER                      :: is
       !INTEGER                      :: spin_index
 !
-      COMPLEX(DP) , INTENT(OUT)                    :: pw_integral(2)
+      COMPLEX(DP) , INTENT(OUT)    :: pw_integral(:)
       
       nrho=1
       ip=1
@@ -223,6 +222,11 @@ CONTAINS
       ALLOCATE(delta_vr_(dffts%nnr,nspin_mag))
       ALLOCATE(rhor(dffts%nnr,nrho))
 
+      delta_vg(:,:) = ZERO
+      rhog_bj_wann(:,:) = ZERO
+      delta_vg_(:,:)  = ZERO
+      vh_rhog(:)      = ZERO
+
       IF (nrho==4) THEN
         CALL errore('output_coulomb', 'non-collinear not implemented &
           for coulomb matrix elements.', 1)
@@ -230,7 +234,13 @@ CONTAINS
 
       !we are already inside a loop over q points (see eq. 26, 28) in Ref.1
       !we are already inside a loop over wannier bands
-        
+
+      nqstot = nkstot/nspin
+
+      ! No SYMM  ! CHECK nspin??? 
+      !iq_ibz = iq
+      weight_q = 1.D0/nqstot
+
       rhor(:,ip) = rhowann(:,i_wann,a_wann,ip) 
       ! transform rho_r to G-space
       aux(:) = rhor(:,ip)/omega
@@ -244,6 +254,11 @@ CONTAINS
       !TODO: remove the xc contribution the pot,check the divergence at g=0 
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
+      !write to stdout the sum of delta_vg 1st component
+      IF (i_wann == j_wann .AND. a_wann == b_wann .AND. b_wann == a_wann) THEN
+        WRITE(stdout, '(  8X, "The sum of delta_vg is ", 3F12.7)') SUM( REAL(delta_vg(:,1)) )
+        WRITE(stdout, '(  8X, "The sum of rho_g is ", 3F12.7)') SUM( REAL(rhog_ia_wann(:,1)) )
+      END IF 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
       DO is = 1, nspin_mag !one for spin component, other for non spin component
         ! do not taken into account different spin correctly !!!! 
@@ -282,8 +297,8 @@ CONTAINS
       USE fft_base,             ONLY : dffts
       USE klist,                ONLY : nkstot,xk, nelec, nelup, neldw
       USE gvecs,                ONLY : ngms
-      USE cell_base,             ONLY : at
       !local number of smooth G-vectors
+      USE cell_base,             ONLY : at
       USE wvfct,                ONLY : npwx, nbnd
       !npwx: maximum number of PW for wavefunctions
 
@@ -393,17 +408,19 @@ CONTAINS
     !! The global index of k-points
     !
     INTEGER :: global_ik, ik_eff, ip
-    INTEGER, INTENT(IN) :: &
-        igk_k_all(npwx,nkstot),&    ! index of G corresponding to a given index of k+G
-        ngk_all(nkstot)             ! number of plane waves for each k point
+    INTEGER, INTENT(IN) :: igk_k_all(:,:), ngk_all(:)  
+    ! index of G corresponding to a given index of k+G, number of plane waves for each k point
     !
-    !  
+    
     CALL start_clock ( 'rho_of_q' )
     IF (nspin == 4) THEN
       nkstot_eff = nkstot
     ELSE
       nkstot_eff = nkstot/nspin
     ENDIF
+    if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Computing density with 2 indexes")')
+    
+    IF (allocated(rhowann)) rhowann = ZERO
 
     DO ik = 1, nks
       ! CHECK: Need to understand/think more about pool parallelization
@@ -440,38 +457,31 @@ CONTAINS
       !! ... Retrive the ks function (in the Wannier Gauge): 
       !
 
-      if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Computing density with 2 indexes")')
-      if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "ik :", I4)') ik
-
-
-      DO iband = 1, num_wann
-        npw_k = ngk(ik)
-        evc_k_g(:) =  evc0(:,iband)
-        evc_k_r(:,:) = ZERO
-        CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
-        
-        !! ... The wfc in R-space at k
-
-        DO jband = 1, num_wann
-          
-          npw_kq = ngk_all(ikq)
-          evc_kq_g (:)= evc0_kq(:,jband)
-          evc_kq_r(:,:) = ZERO
-
-          CALL invfft_wave (npwx, npw_kq, igk_k_all(:,ikq), evc_kq_g , evc_kq_r )
+      DO jband = 1, num_wann
+        npw_kq = ngk_all(ikq)
+        evc_kq_g (:)= evc0_kq(:,jband)
+        evc_kq_r(:,:) = ZERO
+        CALL invfft_wave (npwx, npw_kq, igk_k_all(:,ikq), evc_kq_g , evc_kq_r )
           ! ... The wfc in R-space at k' <-- k+q where k' = (k+q)-G_bar
           ! ... evc_k+q(r) = sum_G exp[iG r] c_(k+q+G) = sum_G exp[iG r] c_k'+G_bar+G 
           !            = exp[-iG_bar r] sum_G' exp[iG'r] c_k'+G' = exp[-iG_bar r] *evc_k'(r)
 
-          ip =1 
-          !DO ip = 1,npol  
+        DO iband = 1, num_wann
+          npw_k = ngk(ik)
+          evc_k_g(:) =  evc0(:,iband)
+          evc_k_r(:,:) = ZERO
+          CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
+        
+          !! ... The wfc in R-space at k
+          !ip =1 
+          DO ip = 1,npol  
           rhowann(:,iband,jband, 1) = rhowann(:,iband,jband, 1) + conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
-          !END DO 
+          END DO 
           ! ... The periodic part of the wannier-orbital density in real space
           ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]        
 
-        ENDDO ! jband
-      ENDDO ! ibands
+        ENDDO ! iband
+      ENDDO ! jbands
       ! 
     ENDDO ! kpoints
     !
@@ -482,7 +492,66 @@ CONTAINS
     !
 
   END SUBROUTINE rho_of_q_2ind
+  
+  SUBROUTINE write_coulomb(Vintegral, total_integral, num_bands)
+    USE kinds,                ONLY : DP
+    USE control_kcw,          ONLY : spin_component, get_coulomb, irvect_shifted
+    USE control_kcw,          ONLY : num_wann, nqstot, num_R
+    USE noncollin_module,     ONLY : nspin_mag
+    !
+    IMPLICIT NONE
+    !
+    INTEGER              ::    iun_coulomb
+    INTEGER, INTENT(IN)  ::    num_bands
+    CHARACTER(len=1024)  ::    filename  
+    INTEGER              ::    i_bnd, j_bnd, a_bnd, b_bnd, is
+    COMPLEX(DP), INTENT(IN)      ::    Vintegral(:, :,:, :, :), total_integral(:, :, :, :) 
     
+    !
+    num_wann = num_bands
+    filename = 'Vcoulomb.txt'
+    iun_coulomb = 237 
+    OPEN (iun_coulomb, file = filename)
+  
+    
+    !WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
+    DO b_bnd=1, num_bands
+      DO a_bnd=1, num_bands
+        DO j_bnd=1, num_bands
+          DO i_bnd=1, num_bands
+            DO is = 1, nspin_mag !one for spin component, other for non spin component
+              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') j_bnd, i_bnd, b_bnd, a_bnd, &
+              real(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)), aimag(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)) 
+            END DO!is
+          END DO!iwann
+        END DO! jwann
+      END DO ! awann
+    END DO ! bwann
+    CLOSE(iun_coulomb)
+    !
+    !
+    iun_coulomb = 238 
+    filename = 'Vcoulomb_PAW.txt'
+    OPEN (iun_coulomb, file = filename)
+  
+    !WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
+    DO b_bnd=1, num_bands
+      DO a_bnd=1, num_bands
+        DO j_bnd=1, num_bands
+          DO i_bnd=1, num_bands
+            DO is = 1, nspin_mag !one for spin component, other for non spin component
+              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') j_bnd, i_bnd, b_bnd, a_bnd, &
+              real(total_integral(is, i_bnd, j_bnd, a_bnd, b_bnd)), &
+              aimag(total_integral(is, i_bnd, j_bnd, a_bnd, b_bnd)) 
+            END DO!is
+          END DO!iwann
+        END DO! jwann
+      END DO ! awann
+    END DO ! bwann
+    CLOSE(iun_coulomb)
+    !
+END SUBROUTINE write_coulomb
+
+  
     
 END MODULE two_body_int
-  
