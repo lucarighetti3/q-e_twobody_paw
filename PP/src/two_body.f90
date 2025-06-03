@@ -110,7 +110,7 @@ PROGRAM two_body
   !sum over different k-points pools
   CALL mp_sum (Vintegral,  intra_bgrp_comm)
   !print the result
-  CALL write_coulomb(Vintegral, num_bands)
+  CALL write_coulomb(Vintegral, total_integral, num_bands)
 
   ! deallocate becpsi
   CALL deallocate_bec_type(becpsi)
