@@ -73,11 +73,13 @@ PROGRAM two_body
 
   ! loop over the q-points
   DO iq = 1, nqs
+    !not sure if these 2 are needed (#TODO try without)
     CALL kcw_prepare_q ( do_band, setup_pw, iq ) 
     CALL kcw_allocate_q ( ) 
+    
     CALL build_rhowann(iq, num_bands)
     WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
-    !CALL compute_becpsi(becpsi, iq, num_bands)
+    CALL compute_becpsi(becpsi, iq, num_bands)
 
     WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
     ! loop over the band indexes 
@@ -91,7 +93,7 @@ PROGRAM two_body
             i_bnd = band_indexes(i_ind)
             
             ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
-            !CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
+            CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
 
             ! compute the plane wave integral of the two-body system
             CALL pw_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)

@@ -505,7 +505,7 @@ CONTAINS
     INTEGER, INTENT(IN)  ::    num_bands
     CHARACTER(len=1024)  ::    filename  
     INTEGER              ::    i_bnd, j_bnd, a_bnd, b_bnd, is
-    COMPLEX(DP), INTENT(IN)      ::    Vintegral(:, :,:, :, :), total_integral(:, :, :, :) 
+    COMPLEX(DP), INTENT(IN)      ::    Vintegral(:, :, :, :, :), total_integral(:, :, :, :, :) 
     
     !
     num_wann = num_bands
