@@ -18,6 +18,7 @@ PROGRAM two_body
   USE uspp,               ONLY : okvan,nkb
   USE wvfct,              ONLY : nbnd, wg, npwx
   USE noncollin_module,   ONLY : npol
+  USE paw_variables,      ONLY : okpaw
   USE io_files,           ONLY : prefix, tmp_dir
   USE buffers,            ONLY : open_buffer, close_buffer
   USE environment,        ONLY : environment_start, environment_end
@@ -27,7 +28,8 @@ PROGRAM two_body
   USE klist,              ONLY : nkstot
   USE fft_base,           ONLY : dffts
   USE lsda_mod,           ONLY : nspin
-  USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann, rhowann, write_coulomb
+  USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann, rhowann, write_coulomb &
+                                 rho_ks
   
   IMPLICIT NONE
   TYPE(bec_type) :: becpsi  
@@ -60,14 +62,20 @@ PROGRAM two_body
   nrho = 1
   ALLOCATE(rhowann(dffts%nnr, num_bands, num_bands, nrho))
   rhowann = CMPLX(0.D0, 0.D0, kind=DP)
+  
 
   ! Allocate the overlap becpsi
-  CALL allocate_bec_type( nkb, num_bands, becpsi )
+  IF (okpaw .or. okvan) THEN
+      ! compute the becpsi for the current q-point
+      WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
+      CALL allocate_bec_type( nkb, num_bands, becpsi )
+  ENDIF 
 
   ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
   ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
   total_integral = CMPLX(0.D0, 0.D0, kind=DP)
   Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
+  one_center_integral = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqs = nkstot/nspin
 
@@ -79,7 +87,11 @@ PROGRAM two_body
     
     CALL build_rhowann(iq, num_bands)
     WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
-    CALL compute_becpsi(becpsi, iq, num_bands)
+
+    IF (nkb > 0) THEN
+      ! compute the becpsi for the current q-point
+      CALL compute_becpsi(iq, becpsi, num_bands)
+    END IF
 
     WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
     ! loop over the band indexes 
@@ -93,15 +105,17 @@ PROGRAM two_body
             i_bnd = band_indexes(i_ind)
             
             ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
-            CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
-
-            ! compute the plane wave integral of the two-body system
+            IF (okpaw) THEN
+              CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
+            ENDIF 
+            
+            ! compute the plane wave integral of the two-body system 
             CALL pw_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
 
             ! compute the total integral of the two-body system by adding the one center and the plane wave integral
             Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
             total_integral (:,i_bnd, j_bnd, a_bnd, b_bnd) = total_integral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
-                                                            !+ one_center_integral(:)
+                                                            + one_center_integral(:)
           END DO
         END DO
       END DO
@@ -112,7 +126,7 @@ PROGRAM two_body
   !sum over different k-points pools
   CALL mp_sum (Vintegral,  intra_bgrp_comm)
   !print the result
-  CALL write_coulomb(Vintegral, num_bands)
+  CALL write_coulomb(Vintegral, total_integral, num_bands)
 
   ! deallocate becpsi
   CALL deallocate_bec_type(becpsi)
@@ -363,6 +377,6 @@ SUBROUTINE setup_two_body(num_bands)
 
 
   !
-  CALL rotate_ks () 
+  !CALL rotate_ks () 
       
 END SUBROUTINE setup_two_body

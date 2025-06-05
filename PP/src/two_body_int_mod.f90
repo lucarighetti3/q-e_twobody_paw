@@ -7,7 +7,9 @@ MODULE two_body_int
   COMPLEX(KIND=DP), PARAMETER :: ZERO = (0.D0, 0.D0)
 
   COMPLEX(DP), ALLOCATABLE :: rhowann(:, :, :, :)
-  !! The periodic part of the wannier orbital density
+  !! The periodic part of the Wannier orbital density rho_q(r)
+  COMPLEX(DP), ALLOCATABLE :: rho_ks(:, :, :, :)
+  !! The orbital density rho_q(r) in KS gauge, in real space
 
 CONTAINS
   ! Procedures and functions go here
@@ -102,7 +104,7 @@ CONTAINS
 
   END SUBROUTINE one_center_int
   
-  SUBROUTINE compute_becpsi(ik, becpsi, num_bands)
+  SUBROUTINE compute_becpsi(iq, becpsi, num_bands)
       ! This subroutine computes the overlap between the projectors and the pseudo wavefunctions (PW part) : becpsi(nbeta,nbnd) for one k-point
 
       USE becmod,                 ONLY : bec_type, allocate_bec_type, &
@@ -122,7 +124,7 @@ CONTAINS
 
       IMPLICIT NONE
       
-      INTEGER, INTENT(IN) :: ik, num_bands
+      INTEGER, INTENT(IN) :: iq, num_bands
       !! \(\langle\beta|\phi\rangle\) only for this kpoint and this band
       TYPE(bec_type), INTENT(OUT) :: becpsi 
       COMPLEX(DP):: psi(npwx*npol,num_bands)
@@ -134,10 +136,10 @@ CONTAINS
 
       !CALL get_buffer ( psi, lrwfc, iuwfc_wann, ik )
       !! ... Retrive the ks function (in the Wannier Gauge)
-      CALL read_collected_wfc ( dirname, ik, psi )
-      npw = ngk(ik)
+      CALL read_collected_wfc ( dirname, iq, psi )
+      npw = ngk(iq)
       ! prepare the |beta> function at k 
-      CALL init_us_2( npw, igk_k(1,ik), xk(1,ik), vkb )
+      CALL init_us_2( npw, igk_k(1,iq), xk(1,iq), vkb )
       ! compute <beta_I|psi_j> at this k point, for all band and all projectors
       CALL calbec( npw, vkb, psi, becpsi, num_bands )
 
@@ -358,7 +360,7 @@ CONTAINS
   END SUBROUTINE build_rhowann
 
   SUBROUTINE rho_of_q_2ind(ngk_all, igk_k_all)
-    !! This sunroutine compute the periodic part of the Wannier density 
+    !! This sunroutine compute the periodic part of the Wannier density rho_q(r)
     !! rho(r) = \sum_q exp[iqr]rho_q(r) 
     !! rho_q(r) = \sum_k u^*_{k,n}(r) u_{k+q,n}(r)
     !! The k+q is rewritten as p+G with p in the 1BZ, then u_{k+q,n}(r) = u_p(r)exp{-iGr}
@@ -387,7 +389,7 @@ CONTAINS
     INTEGER :: ik, ikq, npw_k, npw_kq, ig
     !! Counter for the k/q points in the BZ, total number of q points and number of pw for a given k (k+q) point
     !
-    INTEGER :: iband, jband, lrwfc, nkstot_eff
+    INTEGER :: nband, mband, lrwfc, nkstot_eff, dim_ks
     !! Band counter, buffer size, effective number of k points
     !
     
@@ -404,6 +406,8 @@ CONTAINS
     COMPLEX(DP) :: evc_kq_g (npwx*npol), evc_kq_r (dffts%nnr,npol)
     !! Auxiliary wfc in reciprocal and real space
     !
+    COMPLEX(DP) :: rho_ks_nm(dffts%nnr, npol)
+
     INTEGER, EXTERNAL :: global_kpoint_index
     !! The global index of k-points
     !
@@ -456,8 +460,9 @@ CONTAINS
       CALL get_buffer ( evc0_kq, lrwfc, iuwfc_wann_allk, ikq )
       !! ... Retrive the ks function (in the Wannier Gauge): 
       !
+      dim_ks = nbnd
 
-      DO jband = 1, num_wann
+      DO nband = 1, dim_ks
         npw_kq = ngk_all(ikq)
         evc_kq_g (:)= evc0_kq(:,jband)
         evc_kq_r(:,:) = ZERO
@@ -466,22 +471,23 @@ CONTAINS
           ! ... evc_k+q(r) = sum_G exp[iG r] c_(k+q+G) = sum_G exp[iG r] c_k'+G_bar+G 
           !            = exp[-iG_bar r] sum_G' exp[iG'r] c_k'+G' = exp[-iG_bar r] *evc_k'(r)
 
-        DO iband = 1, num_wann
+        DO mband = 1, dim_ks
           npw_k = ngk(ik)
           evc_k_g(:) =  evc0(:,iband)
           evc_k_r(:,:) = ZERO
           CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
-        
-          !! ... The wfc in R-space at k
-          !ip =1 
+          !!The wfc in R-space at k
+          
           DO ip = 1,npol  
-          rhowann(:,iband,jband, 1) = rhowann(:,iband,jband, 1) + conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
+          rho_ks_nm(:, ip) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
           END DO 
-          ! ... The periodic part of the wannier-orbital density in real space
-          ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]        
+          ! ... The ks-orbital density in real space
+          ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]     
+          CALL rotate_rho_ks(ik, rho_ks_nm, nband, mband) 
+          ! ... Rotate the KS density in r-space to the Wannier Gauge   
 
-        ENDDO ! iband
-      ENDDO ! jbands
+        ENDDO ! mband
+      ENDDO ! nbands
       ! 
     ENDDO ! kpoints
     !
@@ -492,7 +498,63 @@ CONTAINS
     !
 
   END SUBROUTINE rho_of_q_2ind
-  
+
+  SUBROUTINE rotate_rho_ks (ik, rho_ks_nm, nband, mband )
+      ! This subroutine rotates the KS density in r-space
+    
+    USE wavefunctions,         ONLY : evc
+    USE kinds,                 ONLY : DP
+    USE io_global,             ONLY : stdout, ionode
+    USE io_files,              ONLY : nwordwfc
+    USE units_lr,              ONLY : iuwfc
+    USE wvfct,                 ONLY : npw, nbnd, npwx, current_k
+    USE lsda_mod,              ONLY : lsda, isk, nspin, current_spin
+    USE noncollin_module,      ONLY : npol, nspin_lsda, nspin_gga, nspin_mag
+    USE klist,                 ONLY : ngk, xk, igk_k, nkstot, nks
+    USE uspp,                  ONLY : nkb, vkb
+    USE uspp_init,             ONLY : init_us_2
+    USE buffers,               ONLY : get_buffer, save_buffer
+    USE control_kcw,           ONLY : kcw_at_ks, evc0, read_unitary_matrix, iuwfc_wann,check_ks, &
+                                      spin_component, num_wann, occ_mat, unimatrx, unimatrx_opt, &
+                                      num_wann, has_disentangle, kcw_iverbosity
+
+    IMPLICIT NONE
+    
+    INTEGER :: ik, n_orb, ik_eff,nkstot_eff
+    INTEGER :: lrwfc, global_ik, ikq
+    INTEGER, EXTERNAL :: global_kpoint_index
+    INTEGER, INTENT(IN) :: nband, mband, iband, j_bnd
+    COMPLEX(DP) :: rho_ks(:, :)
+
+    IF (check_KS .AND. .NOT. kcw_at_ks ) & 
+      WRITE( stdout, '(/,8x,A)') &
+                'INFO: Performing a check on the eigenvalues of the rotated KS Hamilotnian ... '
+    
+    IF (nspin == 4) THEN
+      nkstot_eff = nkstot
+    ELSE
+      nkstot_eff = nkstot/nspin
+    ENDIF 
+
+    global_ik = global_kpoint_index(nkstot, ik)
+    ik_eff = global_ik - (isk(ik)-1)*(nkstot_eff)
+        !! ... In PW the spin down are treatead as k points. In W90 I have only up or dw
+        !! ... and ik run always from 1 to nkstot_eff (see read_wannier.f90). 
+
+    DO jband = 1, num_wann
+      
+      DO iband = 1, num_wann
+
+        rhowann(:, iband, jband, 1) = rhowann(:, iband, jband, 1) +  conjg(unimatrx(nband, jband, ik_eff)) * rho_ks_nm * unimatrx(nband, jband, ik_eff)
+    
+
+      ENDDO ! jband 
+    ENDDO ! iband
+
+
+
+  END SUBROUTINE rotate_rho_ks
+
   SUBROUTINE write_coulomb(Vintegral, total_integral, num_bands)
     USE kinds,                ONLY : DP
     USE control_kcw,          ONLY : spin_component, get_coulomb, irvect_shifted
@@ -550,8 +612,7 @@ CONTAINS
     END DO ! bwann
     CLOSE(iun_coulomb)
     !
-END SUBROUTINE write_coulomb
+  END SUBROUTINE write_coulomb
 
-  
-    
+
 END MODULE two_body_int
