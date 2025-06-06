@@ -406,7 +406,8 @@ CONTAINS
     COMPLEX(DP) :: evc_kq_g (npwx*npol), evc_kq_r (dffts%nnr,npol)
     !! Auxiliary wfc in reciprocal and real space
     !
-    COMPLEX(DP) :: rho_ks_nm(dffts%nnr, npol)
+    COMPLEX(DP) :: rho_ks_nm(dffts%nnr, npol), rho_aug_nm(dffts%nnr, npol)
+    !! The plane-wave part of rho_q in KS basis, the augmentation rho_q in KS basis
 
     INTEGER, EXTERNAL :: global_kpoint_index
     !! The global index of k-points
@@ -443,7 +444,7 @@ CONTAINS
       global_ik = global_ik - (spin_component -1)*nkstot_eff
       lrwfc = num_wann*npwx*npol
       CALL get_buffer ( evc0, lrwfc, iuwfc_wann, ik )
-      !! ... Retrive the ks function (in the Wannier Gauge)
+      !! ... Retrive the ks function (in the KS Gauge)
       !
       ikq = map_ikq(global_ik)
       g_vect(:) = shift_1bz(:,global_ik)
@@ -451,39 +452,43 @@ CONTAINS
       !! ... xk(:,ikq)+G_bar = xk(:,k+q)
       !! ... see compute_map_ikq_single.f90
       !
-      !
       phase(:) = 0.D0
       CALL calculate_phase(g_vect, phase) 
       !! ... Calculate the phase associated to the k+q-> ikq map: exp[ -i(G_bar * r) ]
       !
       lrwfc = num_wann * npwx * npol
       CALL get_buffer ( evc0_kq, lrwfc, iuwfc_wann_allk, ikq )
-      !! ... Retrive the ks function (in the Wannier Gauge): 
+      !! ... Retrive the ks function (in the KS Gauge): 
       !
       dim_ks = nbnd
-
+      
       DO nband = 1, dim_ks
-        npw_kq = ngk_all(ikq)
-        evc_kq_g (:)= evc0_kq(:,jband)
-        evc_kq_r(:,:) = ZERO
-        CALL invfft_wave (npwx, npw_kq, igk_k_all(:,ikq), evc_kq_g , evc_kq_r )
-          ! ... The wfc in R-space at k' <-- k+q where k' = (k+q)-G_bar
-          ! ... evc_k+q(r) = sum_G exp[iG r] c_(k+q+G) = sum_G exp[iG r] c_k'+G_bar+G 
-          !            = exp[-iG_bar r] sum_G' exp[iG'r] c_k'+G' = exp[-iG_bar r] *evc_k'(r)
-
-        DO mband = 1, dim_ks
           npw_k = ngk(ik)
-          evc_k_g(:) =  evc0(:,iband)
+          evc_k_g(:) =  evc0(:,nband)
           evc_k_r(:,:) = ZERO
           CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
           !!The wfc in R-space at k
+        DO mband = 1, dim_ks
+          npw_kq = ngk_all(ikq)
+          evc_kq_g (:)= evc0_kq(:,mband)
+          evc_kq_r(:,:) = ZERO
+          CALL invfft_wave (npwx, npw_kq, igk_k_all(:,ikq), evc_kq_g , evc_kq_r )
+            ! ... The wfc in R-space at k' <-- k+q where k' = (k+q)-G_bar
+            ! ... evc_k+q(r) = sum_G exp[iG r] c_(k+q+G) = sum_G exp[iG r] c_k'+G_bar+G 
+            !            = exp[-iG_bar r] sum_G' exp[iG'r] c_k'+G' = exp[-iG_bar r] *evc_k'(r)
           
           DO ip = 1,npol  
-          rho_ks_nm(:, ip) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
-          END DO 
+            rho_ks_nm(:, ip) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
+            IF (okvan .or. okpaw) THEN
+              rho_aug_nm
+              rho_ks_nm (:,ip) = rho_ks_nm(:,ip) + rho_aug_nm (:,ip)
+              !! TODO: Add the augmentation charge rho_nm
+            ENDIF
+
+          ENDDO 
           ! ... The ks-orbital density in real space
           ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]]     
-          CALL rotate_rho_ks(ik, rho_ks_nm, nband, mband) 
+          CALL rotate_rho_ks(ik, ikq, rho_ks_nm, nband, mband) 
           ! ... Rotate the KS density in r-space to the Wannier Gauge   
 
         ENDDO ! mband
@@ -499,36 +504,32 @@ CONTAINS
 
   END SUBROUTINE rho_of_q_2ind
 
-  SUBROUTINE rotate_rho_ks (ik, rho_ks_nm, nband, mband )
-      ! This subroutine rotates the KS density in r-space
+  SUBROUTINE rotate_rho_ks (ik, ikq, rho_ks_nm, nband, mband )
+      ! This subroutine rotates the KS density in r-space to Wannier Gauge
+      !! It uses the unitary matrix read in read_wannier.f90
+      !! The unitary matrix U are stored in unimatrx, unimatrx_opt (if disentangle).
+      !! U(i,j) = <KS_i|wann_j> 
     
-    USE wavefunctions,         ONLY : evc
     USE kinds,                 ONLY : DP
     USE io_global,             ONLY : stdout, ionode
-    USE io_files,              ONLY : nwordwfc
-    USE units_lr,              ONLY : iuwfc
     USE wvfct,                 ONLY : npw, nbnd, npwx, current_k
     USE lsda_mod,              ONLY : lsda, isk, nspin, current_spin
-    USE noncollin_module,      ONLY : npol, nspin_lsda, nspin_gga, nspin_mag
+    USE noncollin_module,      ONLY : npol, nspin_lsda, nspin_mag
     USE klist,                 ONLY : ngk, xk, igk_k, nkstot, nks
     USE uspp,                  ONLY : nkb, vkb
-    USE uspp_init,             ONLY : init_us_2
     USE buffers,               ONLY : get_buffer, save_buffer
-    USE control_kcw,           ONLY : kcw_at_ks, evc0, read_unitary_matrix, iuwfc_wann,check_ks, &
-                                      spin_component, num_wann, occ_mat, unimatrx, unimatrx_opt, &
-                                      num_wann, has_disentangle, kcw_iverbosity
+    USE control_kcw,           ONLY : read_unitary_matrix, spin_component, unimatrx, &
+                                      unimatrx_opt, num_wann, has_disentangle, kcw_iverbosity
 
     IMPLICIT NONE
     
-    INTEGER :: ik, n_orb, ik_eff,nkstot_eff
-    INTEGER :: lrwfc, global_ik, ikq
+    INTEGER, INTENT(IN) :: ik,ikq 
+    INTEGER :: n_orb, ik_eff, ikq_eff, nkstot_eff
+    INTEGER :: lrwfc, global_ik, nbnd
     INTEGER, EXTERNAL :: global_kpoint_index
-    INTEGER, INTENT(IN) :: nband, mband, iband, j_bnd
-    COMPLEX(DP) :: rho_ks(:, :)
-
-    IF (check_KS .AND. .NOT. kcw_at_ks ) & 
-      WRITE( stdout, '(/,8x,A)') &
-                'INFO: Performing a check on the eigenvalues of the rotated KS Hamilotnian ... '
+    INTEGER, INTENT(IN) :: nband, mband 
+    INTEGER :: iband, j_bnd
+    COMPLEX(DP), INTENT(IN) :: rho_ks_nm(:, :)
     
     IF (nspin == 4) THEN
       nkstot_eff = nkstot
@@ -538,22 +539,201 @@ CONTAINS
 
     global_ik = global_kpoint_index(nkstot, ik)
     ik_eff = global_ik - (isk(ik)-1)*(nkstot_eff)
+    ikq_eff = global_ik - (isk(ikq)-1)*(nkstot_eff) !! TO CHECK in case
         !! ... In PW the spin down are treatead as k points. In W90 I have only up or dw
         !! ... and ik run always from 1 to nkstot_eff (see read_wannier.f90). 
+    dim_ks = nbnd
 
-    DO jband = 1, num_wann
-      
-      DO iband = 1, num_wann
-
-        rhowann(:, iband, jband, 1) = rhowann(:, iband, jband, 1) +  conjg(unimatrx(nband, jband, ik_eff)) * rho_ks_nm * unimatrx(nband, jband, ik_eff)
+    IF ( .NOT. has_disentangle) dim_ks = num_wann
     
+    ! We are already inside a loop over n,m and ik 
+    ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
+    ! Disentangle matrix is identity if there is no disentangle
+    DO jband = 1, num_wann
+      DO iband = 1, dim_ks
+      !
+      rhowann(:, iband, jband, 1) = rhowann(:, iband, jband, 1) + conjg(unimatrx_opt(nband, iband, ik_eff)) &
+                                      * rho_ks_nm(:,) * unimatrx_opt(mband, jband, ikq_eff)
+      
+      ENDDO
+    ENDDO
 
-      ENDDO ! jband 
-    ENDDO ! iband
+    ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
+    DO jband = 1, num_wann
+      DO iband = 1, num_wann
+        !! Could change the loop order (nband and mband not efficient for unimatrx indexing)
+        rhowann(:, iband, jband, 1) = rhowann(:, iband, jband, 1) + conjg(unimatrx(nband, iband, ik_eff)) &
+                                      * rho_ks_nm * unimatrx(mband, jband, ikq_eff)
+    
+      ENDDO 
+    ENDDO
 
-
+    ! Not implemented the rotated occ matrix (done in KCW)
 
   END SUBROUTINE rotate_rho_ks
+
+  SUBROUTINE addusdens_r( rho )
+      !------------------------------------------------------------------------
+      !! This routine adds to the charge density the part which is due to
+      !! the US augmentation, in real space.
+      !! Adapted from realus.f90 
+      !
+      USE ions_base,        ONLY : nat, ityp
+      USE uspp,             ONLY : okvan, becsum
+      USE uspp_param,       ONLY : upf, nh
+      USE noncollin_module, ONLY : nspin_mag
+      USE fft_rho,          ONLY : rho_r2g
+      USE fft_base,         ONLY : dfftp
+#if defined (__DEBUG)
+      USE noncollin_module, ONLY : nspin_lsda
+      USE constants,        ONLY : eps6
+      USE klist,            ONLY : nelec
+      USE cell_base,        ONLY : omega
+      USE mp_bands,         ONLY : intra_bgrp_comm
+      USE mp,               ONLY : mp_sum
+      USE gvect,            ONLY : gstart
+#endif
+      !
+      IMPLICIT NONE
+      ! The charge density to be augmented (in G-space)
+      COMPLEX(kind=dp), INTENT(inout) :: rho(dfftp%ngm,nspin_mag)
+      !
+      INTEGER  :: ia, nt, ir, irb, ih, jh, ijh, is, mbia
+      REAL(kind=dp), ALLOCATABLE :: rhor(:,:)
+      COMPLEX(kind=dp), ALLOCATABLE :: rhog(:,:)
+#if defined (__DEBUG)
+      CHARACTER(len=80) :: msg
+      REAL(kind=dp) :: charge
+#endif
+      !
+      !
+      IF ( .not. okvan ) RETURN
+      !
+      CALL start_clock( 'addusdens' )
+      !
+      ALLOCATE( rhor(dfftp%nnr,nspin_mag), rhog(dfftp%nnr,nspin_mag) )
+      rhor(:,:) = 0.0_dp
+      DO is = 1, nspin_mag
+         !
+         DO ia = 1, nat
+            !
+            mbia = tabp(ia)%maxbox
+            IF ( mbia == 0 ) CYCLE
+            !
+            nt = ityp(ia)
+            IF ( .not. upf(nt)%tvanp ) CYCLE
+            !
+            ijh = 0
+            DO ih = 1, nh(nt)
+               DO jh = ih, nh(nt)
+                  ijh = ijh + 1
+                  DO ir = 1, mbia
+                     irb = tabp(ia)%box(ir)
+                     rhor(irb,is) = rhor(irb,is) + tabp(ia)%qr(ir,ijh)*becsum(ijh,ia,is)
+                  ENDDO
+               ENDDO
+            ENDDO
+         ENDDO
+         !
+      ENDDO
+      !
+      !
+      CALL rho_r2g( dfftp, rhor, rhog )
+      rho(:,:) = rho(:,:) + rhog(1:dfftp%ngm,:)
+      !
+      DEALLOCATE( rhor, rhog )
+#if defined (__DEBUG)
+      !
+      ! ... check the total charge (must not be summed on k-points)
+      !
+      IF ( gstart == 2) THEN
+         charge = SUM(rho(1,1:nspin_lsda) )*omega
+      ELSE
+         charge = 0.0_dp
+      ENDIF
+      CALL mp_sum(  charge , intra_bgrp_comm )
+      write (stdout,*) 'charge before rescaling ', charge
+      IF ( abs(charge - nelec) > MAX(eps6,eps6*ABS(nelec)) ) THEN
+         !
+         ! ... the error on the charge is too large, stop and complain
+         !
+         WRITE (msg,'("expected ",f10.6,", found ",f10.6)') nelec, charge
+         CALL errore( 'addusdens_r', 'WRONG CHARGE '//trim(msg)//&
+              ': ions may be overlapping or increase ecutrho', 1 )
+      ENDIF
+      !
+#endif
+      CALL stop_clock( 'addusdens' )
+      !
+      RETURN
+      !
+  END SUBROUTINE addusdens_r
+
+  SUBROUTINE addusxx_r( rho, becphi, becpsi )
+    !------------------------------------------------------------------------
+    !! This routine adds to the two wavefunctions density (in real space) 
+    !! the part that is due to the US augmentation.  
+    !! NOTE: the density in this case is NOT real and NOT normalized to 1, 
+    !!       except when (bec-)\(\text{phi}\) and (bec-)\(\text{psi}\) are equal,
+    !!       or with gamma tricks.
+    !
+    !! With gamma tricks: input rho must contain contributions from band 1
+    !! in real part, from band 2 in imaginary part. Call routine twice:
+    !
+    !! * with \(\text{becphi}=\langle\beta|\phi(1)\rangle\) (real);
+    !! * then with \(\text{becphi}=-i\langle\beta|\phi(2)\rangle\) (imaginary).
+    !
+    USE ions_base,        ONLY : nat, ityp
+    USE cell_base,        ONLY : omega
+    USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbeta
+    USE uspp_param,       ONLY : upf, nh
+    USE realus,           ONLY : tabxx
+    !
+    IMPLICIT NONE
+    !
+    COMPLEX(DP), INTENT(INOUT) :: rho(:)
+    !! charge density
+    COMPLEX(DP), INTENT(IN) :: becphi(nkb)
+    !! see main comment
+    COMPLEX(DP), INTENT(IN) :: becpsi(nkb)
+    !! see main comment
+    !
+    ! ... local variables
+    !
+    INTEGER :: ia, nt, ir, irb, ih, jh, mbia
+    INTEGER :: ikb, jkb
+    !
+    IF ( .NOT. okvan ) RETURN
+    !
+    CALL start_clock( 'addusxx' )
+    !
+    DO ia = 1, nat
+      !
+      mbia = tabxx(ia)%maxbox
+      IF ( mbia == 0 ) CYCLE
+      !
+      nt = ityp(ia)
+      IF ( .NOT. upf(nt)%tvanp ) CYCLE
+      !
+      DO ih = 1, nh(nt)
+        DO jh = 1, nh(nt)
+          ikb = ofsbeta(ia) + ih
+          jkb = ofsbeta(ia) + jh
+          DO ir = 1, mbia
+            irb = tabxx(ia)%box(ir)
+            rho(irb) = rho(irb) + tabxx(ia)%qr(ir,ijtoh(ih,jh,nt)) &
+                                  *CONJG(becphi(ikb))*becpsi(jkb)
+          ENDDO
+        ENDDO
+      ENDDO
+      !
+    ENDDO
+    !
+    CALL stop_clock( 'addusxx' )
+    !
+    RETURN
+    !
+  END SUBROUTINE addusxx_r
 
   SUBROUTINE write_coulomb(Vintegral, total_integral, num_bands)
     USE kinds,                ONLY : DP
