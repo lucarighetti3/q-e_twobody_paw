@@ -572,14 +572,15 @@ CONTAINS
 
   END SUBROUTINE rotate_rho_ks
 
-  SUBROUTINE addusdens_r( rho )
+  SUBROUTINE addusdens_r( rho, becphi, becpsi )
       !------------------------------------------------------------------------
       !! This routine adds to the charge density the part which is due to
-      !! the US augmentation, in real space.
+      !! the US augmentation, in real space. 
+      !! It uses the dense grid dfftp 
       !! Adapted from realus.f90 
       !
       USE ions_base,        ONLY : nat, ityp
-      USE uspp,             ONLY : okvan, becsum
+      USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbetas
       USE uspp_param,       ONLY : upf, nh
       USE noncollin_module, ONLY : nspin_mag
       USE fft_rho,          ONLY : rho_r2g
@@ -596,11 +597,11 @@ CONTAINS
       !
       IMPLICIT NONE
       ! The charge density to be augmented (in G-space)
-      COMPLEX(kind=dp), INTENT(inout) :: rho(dfftp%ngm,nspin_mag)
+      COMPLEX(kind=dp), INTENT(inout) :: rho(dfftp%nnr,nspin_mag)
       !
       INTEGER  :: ia, nt, ir, irb, ih, jh, ijh, is, mbia
       REAL(kind=dp), ALLOCATABLE :: rhor(:,:)
-      COMPLEX(kind=dp), ALLOCATABLE :: rhog(:,:)
+      !COMPLEX(kind=dp), ALLOCATABLE :: rhog(:,:)
 #if defined (__DEBUG)
       CHARACTER(len=80) :: msg
       REAL(kind=dp) :: charge
@@ -611,7 +612,7 @@ CONTAINS
       !
       CALL start_clock( 'addusdens' )
       !
-      ALLOCATE( rhor(dfftp%nnr,nspin_mag), rhog(dfftp%nnr,nspin_mag) )
+      ALLOCATE( rhor(dfftp%nnr,nspin_mag))
       rhor(:,:) = 0.0_dp
       DO is = 1, nspin_mag
          !
@@ -623,13 +624,16 @@ CONTAINS
             nt = ityp(ia)
             IF ( .not. upf(nt)%tvanp ) CYCLE
             !
-            ijh = 0
+            
             DO ih = 1, nh(nt)
                DO jh = ih, nh(nt)
-                  ijh = ijh + 1
+                  ikb = ofsbeta(ia) + ih
+                  jkb = ofsbeta(ia) + jh
                   DO ir = 1, mbia
                      irb = tabp(ia)%box(ir)
-                     rhor(irb,is) = rhor(irb,is) + tabp(ia)%qr(ir,ijh)*becsum(ijh,ia,is)
+                     rhor(irb,is) = rhor(irb,is) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt))*CONJG(becphi(ikb))*becpsi(jkb)
+                     ! need to pass becphi and becpsi in KS indexes, at k and k+q points
+                     ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
                   ENDDO
                ENDDO
             ENDDO
