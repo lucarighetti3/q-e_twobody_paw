@@ -255,10 +255,10 @@ CONTAINS
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
       !write to stdout the sum of delta_vg 1st component
-      IF (i_wann == j_wann .AND. a_wann == b_wann .AND. b_wann == a_wann) THEN
-        WRITE(stdout, '(  8X, "The sum of delta_vg is ", 3F12.7)') SUM( REAL(delta_vg(:,1)) )
-        WRITE(stdout, '(  8X, "The sum of rho_g is ", 3F12.7)') SUM( REAL(rhog_ia_wann(:,1)) )
-      END IF 
+      ! IF (i_wann == j_wann .AND. a_wann == b_wann .AND. b_wann == a_wann) THEN
+      !   WRITE(stdout, '(  8X, "The sum of delta_vg is ", 3F12.7)') SUM( REAL(delta_vg(:,1)) )
+      !   WRITE(stdout, '(  8X, "The sum of rho_g is ", 3F12.7)') SUM( REAL(rhog_ia_wann(:,1)) )
+      ! END IF 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
       DO is = 1, nspin_mag !one for spin component, other for non spin component
         ! do not taken into account different spin correctly !!!! 
@@ -328,7 +328,7 @@ CONTAINS
       CALL bcast_wfc ( igk_k_all, ngk_all )
 
       CALL setup_coulomb() 
-      ! dont know if needed or not 
+      ! to treat divergence at g=0 in the Coulomb potential
       
       ! Start computing Wannier function
       xq(:) = xk(:,iq)
