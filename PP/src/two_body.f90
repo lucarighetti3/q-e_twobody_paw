@@ -68,7 +68,8 @@ PROGRAM two_body
   IF (okpaw .or. okvan) THEN
       ! compute the becpsi for the current q-point
       WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
-      CALL allocate_bec_type( nkb, num_bands, becpsi )
+      CALL allocate_bec_type( nkb, nbnd, becpsi )
+      CALL allocate_bec_type( nkb, nbnd, becphi )
   ENDIF 
 
   ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 

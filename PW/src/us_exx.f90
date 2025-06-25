@@ -1163,7 +1163,7 @@ MODULE us_exx
                DO j = 1, ngkq(ikq)
                   fp = (phi(dfftt%nl(j)) + phi(dfftt%nlm(j)))*0.5d0
                   fm = (phi(dfftt%nl(j)) - phi(dfftt%nlm(j)))*0.5d0
-                  evcq(j,ibnd)   = CMPLX( DBLE(fp), AIMAG(fm),KIND=DP)
+                  evcq(j,ibnd)   = CMPLX(DBLE(fp), AIMAG(fm),KIND=DP)
                   evcq(j,ibnd+1) = CMPLX(AIMAG(fp),- DBLE(fm),KIND=DP)
                ENDDO
             ELSE
