@@ -29,7 +29,7 @@ PROGRAM two_body
   USE fft_base,           ONLY : dffts
   USE lsda_mod,           ONLY : nspin
   USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann, rhowann, write_coulomb &
-                                 rho_ks
+                                 rho_ks, becpsi_init
   
   IMPLICIT NONE
   TYPE(bec_type) :: becpsi  
@@ -66,10 +66,9 @@ PROGRAM two_body
 
   ! Allocate the overlap becpsi
   IF (okpaw .or. okvan) THEN
-      ! compute the becpsi for the current q-point
-      WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
-      CALL allocate_bec_type( nkb, nbnd, becpsi )
-      CALL allocate_bec_type( nkb, nbnd, becphi )
+      ! ! compute the becpsi for the current q-point
+      ! WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
+      ! CALL allocate_bec_type( nkb, num_bands, becpsi )
   ENDIF 
 
   ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
@@ -79,6 +78,8 @@ PROGRAM two_body
   one_center_integral = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqs = nkstot/nspin
+
+  CALL becpsi_init()
 
   ! loop over the q-points
   DO iq = 1, nqs
@@ -157,7 +158,7 @@ SUBROUTINE setup_two_body(num_bands)
   USE io_files,           ONLY : prefix, tmp_dir
   USE control_flags,      ONLY : iverbosity
   USE mp_global,          ONLY : intra_image_comm
-  USE mp_pools,           ONLY : npool
+  USE mp_pools,           ONLY : npool, intra_pool_comm
   USE mp,                 ONLY : mp_bcast
   USE control_lr,         ONLY : lrpa
   USE input_parameters,   ONLY :assume_isolated
@@ -169,6 +170,7 @@ SUBROUTINE setup_two_body(num_bands)
   USE lsda_mod,           ONLY : nspin, isk, lsda
   USE wvfct,              ONLY : nbnd, npwx
   USE noncollin_module,   ONLY : npol
+  USE command_line_options, ONLY:ntg_
   
 
   IMPLICIT NONE 
@@ -376,6 +378,12 @@ SUBROUTINE setup_two_body(num_bands)
   CALL mp_bcast (x_q, ionode_id, intra_image_comm)
   CALL mp_bcast (isq, ionode_id, intra_image_comm)
 
+  if (okvan .or. okpaw): 
+  ! initialize grid for k+q in becpsi
+    CALL mp_start_exx ( nbnd, ntg_, intra_pool_comm )
+    CALL exx_grid_init()
+    CALL exx_mp_init()
+    !CALL exx_div_check()
 
   !
   !CALL rotate_ks () 
