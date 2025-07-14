@@ -29,10 +29,10 @@ PROGRAM two_body
   USE fft_base,           ONLY : dffts
   USE lsda_mod,           ONLY : nspin
   USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann, rhowann, write_coulomb &
-                                 rho_ks, becpsi_init
+                                 rho_ks, rho_bec, build_rhobec, becpsi, becphi
   
   IMPLICIT NONE
-  TYPE(bec_type) :: becpsi  
+  !TYPE(bec_type) :: becpsi  
   INTEGER :: i_bnd, j_bnd, a_bnd, b_bnd, i_ind, j_ind, a_ind, b_ind
   LOGICAL :: do_band, setup_pw
 
@@ -66,20 +66,20 @@ PROGRAM two_body
 
   ! Allocate the overlap becpsi
   IF (okpaw .or. okvan) THEN
-      ! ! compute the becpsi for the current q-point
-      ! WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
-      ! CALL allocate_bec_type( nkb, num_bands, becpsi )
+    ALLOCATE(rho_bec(num_bands, num_bands, nkb, nkb))
+    rho_bec = CMPLX(0.D0, 0.D0, kind=DP)
+    WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
+    CALL allocate_bec_type( nkb, num_bands, becpsi )
+    CALL allocate_bec_type( nkb, num_bands, becphi )
+    ! becpsi is the overlap between the projectors and the pseudo wavefunctions 
   ENDIF 
 
   ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
   ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
   total_integral = CMPLX(0.D0, 0.D0, kind=DP)
   Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
-  one_center_integral = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqs = nkstot/nspin
-
-  CALL becpsi_init()
 
   ! loop over the q-points
   DO iq = 1, nqs
@@ -88,12 +88,13 @@ PROGRAM two_body
     CALL kcw_allocate_q ( ) 
     
     CALL build_rhowann(iq, num_bands)
-    WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
+    !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
+    CALL build_rhobec(iq, num_bands)
 
-    IF (nkb > 0) THEN
-      ! compute the becpsi for the current q-point
-      CALL compute_becpsi(iq, becpsi, num_bands)
-    END IF
+    ! IF (nkb > 0) THEN
+    !   ! compute the becpsi for the current q-point
+    !   CALL compute_becpsi(iq, becpsi, num_bands)
+    ! END IF
 
     WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
     ! loop over the band indexes 
@@ -108,7 +109,7 @@ PROGRAM two_body
             
             ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
             IF (okpaw) THEN
-              CALL one_center_int(becpsi, iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
+              CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
             ENDIF 
             
             ! compute the plane wave integral of the two-body system 
