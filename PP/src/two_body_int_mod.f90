@@ -271,9 +271,9 @@ CONTAINS
       IMPLICIT NONE
       INTEGER, INTENT(IN) :: iq
       !! index of q points in the BZ,
-      LOGICAL   :: exst, exst_mem
-      INTEGER :: num_bands
-      INTEGER  :: nqs
+      LOGICAL    :: exst, exst_mem
+      INTEGER, INTENT(IN) :: num_bands
+      INTEGER   :: nqs
       REAL(DP) :: xq(3)
       INTEGER   :: lrwfc
       INTEGER :: igk_k_all(npwx,nkstot), ngk_all(nkstot) 
@@ -342,7 +342,7 @@ CONTAINS
     USE noncollin_module,     ONLY : npol,nspin_mag
     USE control_kcw,          ONLY : map_ikq, shift_1bz, nrho
     USE cell_base,            ONLY : at
-    USE paw_variables,      ONLY : okpaw
+    USE paw_variables,        ONLY : okpaw
     USE mp_pools,             ONLY : inter_pool_comm
     USE lsda_mod,             ONLY : lsda, current_spin, isk, nspin
     USE io_global,            ONLY : stdout
@@ -381,7 +381,6 @@ CONTAINS
     INTEGER, INTENT(IN) :: igk_k_all(:,:), ngk_all(:)  
     ! index of G corresponding to a given index of k+G, number of plane waves for each k point
     !
-    !TYPE(bec_type)      :: becphi, becpsi
     
     CALL start_clock ( 'rho_of_q' )
     IF (nspin == 4) THEN
@@ -392,6 +391,7 @@ CONTAINS
     if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Computing density with 2 indexes")')
     
     IF (allocated(rhowann)) rhowann = ZERO
+    IF (allocated(rho_bec)) rho_bec = ZERO
 
   
   
@@ -599,8 +599,6 @@ CONTAINS
       
       INTEGER, INTENT(IN) :: nband , mband , iband , jband 
       
-      !pass it to the function or module var ? 
-      TYPE(bec_type) :: becphi, becpsi
       
       DO is = 1, nspin_mag
          !
@@ -633,14 +631,12 @@ CONTAINS
     
   END SUBROUTINE rotate_rho_bec
 
-  SUBROUTINE addus_r( rho, becphi, becpsi )
+  SUBROUTINE addus_r( rho, becphi_n, becpsi_m )
       !------------------------------------------------------------------------
       !! This routine adds to the charge density the part which is due to
       !! the US augmentation, in real space. 
       !! Input: rho_nm(r), becphi(:,n) at k and becpsi(:,m) at k+q 
-      !! Input: rho_nm(r), becphi(:,n) at k and becpsi(:,m) at k+q 
       !! It uses the dense grid dfftp 
-      !! Adapted from addusdens_r in realus.f90 
       !! Adapted from addusdens_r in realus.f90 
       !
       USE ions_base,        ONLY : nat, ityp
@@ -664,7 +660,7 @@ CONTAINS
       COMPLEX(kind=dp), INTENT(inout) :: rho(dfftp%nnr,nspin_mag)
 
       
-      COMPLEX(DP), INTENT(IN) :: becphi(:), becpsi(:)
+      COMPLEX(DP), INTENT(IN) :: becphi_n(:), becpsi_m(:)
       INTEGER  :: ia, nt, ir, irb, ih, jh, ijh, is, mbia
       REAL(kind=dp), ALLOCATABLE :: rhor(:,:)
       
@@ -698,7 +694,7 @@ CONTAINS
                   jkb = ofsbeta(ia) + jh
                   DO ir = 1, mbia
                      irb = tabp(ia)%box(ir)
-                     rhor(irb,is) = rhor(irb,is) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi(ikb))*becpsi(jkb)
+                     rhor(irb,is) = rhor(irb,is) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_n(ikb))*becpsi_m(jkb)
                      ! need to pass becphi and becpsi in KS indexes, at k and k+q points
                      ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
                   ENDDO
@@ -742,21 +738,15 @@ CONTAINS
   
   
 
-  SUBROUTINE compute_becpsi(npw, igk, xq, psi, becpsi )
+  SUBROUTINE compute_becpsi(npw, igk, xq, psi, bec_psi )
       ! This subroutine computes the overlap between the projectors and the pseudo wavefunctions (PW part) : becpsi(nbeta,nbnd) for one k-point
 
-      USE becmod,                 ONLY : bec_type, allocate_bec_type, &
-                                          deallocate_bec_type, calbec
+      USE becmod,                 ONLY : bec_type, allocate_bec_type, calbec
       USE uspp,                   ONLY : okvan,nkb,vkb
       !! nkb: total number of beta functions, vkb: all beta functions in reciprocal space
       USE uspp_init,              ONLY : init_us_2
-      USE pw_restart_new,         ONLY : read_collected_wfc
-      USE io_files,               ONLY : restart_dir
       USE wvfct,                  ONLY : nbnd, npwx, wg, current_k
       ! nbnd: num of bands, npwx: maximum number of PW for wavefunctions, current_k: the index of k-point under consideration
-      USE gvect,                  ONLY : gstart
-      USE wavefunctions,          ONLY : evc
-      USE lsda_mod,               ONLY : lsda, current_spin, isk
       USE klist,                  ONLY : ngk, nks, xk, igk_k
       ! ngk: number of plane waves for each k point, nks: number of k points in this pool, xk: coordinates of k points, igk_k index of G corresponding to a given index of k+G
 
@@ -764,8 +754,7 @@ CONTAINS
       
       INTEGER, INTENT(IN) :: ik, npw, igk(npw)
       !! \(\langle\beta|\phi\rangle\) for this k or k+q point 
-      !! TODO check i can pass this as args even if it's module variable
-      TYPE(bec_type), INTENT(OUT) :: becpsi 
+      TYPE(bec_type), INTENT(OUT) :: bec_psi 
       COMPLEX(DP), INTENT(IN)  :: psi(:, :)      
       
       REAL(DP), INTENT(IN) :: xq(3)
@@ -775,12 +764,12 @@ CONTAINS
 
       ! compute the overlap between the projectors and the pseudo wavefunctions (PW part) : becpsi
       ALLOCATE( vkb(npw,nkb)  )
-      !npw = ngk(ik)
-    
+      CALL allocate_bec_type( nkb, nbnd, bec_psi )
+
       ! prepare the |beta> function at k 
       CALL init_us_2( npw, igk, xq, vkb )
       ! compute <beta_I|psi_j> at this k point, for all band and all projectors
-      CALL calbec( npw, vkb, psi, becpsi, nbnd )
+      CALL calbec( npw, vkb, psi, bec_psi, nbnd )
 
       DEALLOCATE(vkb)
 
@@ -788,24 +777,26 @@ CONTAINS
   END SUBROUTINE compute_becpsi
 
   SUBROUTINE becpsi_init ()
+    ! This subroutine initializes the becpsi variable for all k points
+    ! then rotate it to the k+q grid
 
     USE klist,              ONLY: nkstot, igk_k
     USE lsda_mod,           ONLY : nspin
-    USE exx_base,           ONLY : becxx, store_becxx0
-    USE becmod,              ONLY: allocate_bec_type
+    USE us_exx,             ONLY : becxx, store_becxx0
+    USE becmod,             ONLY: allocate_bec_type
     USE exx_base,           ONLY: nkqs, index_sym, index_xk, xkq_collect
     
     
     INTEGER :: nks
-    TYPE(bec_type), ALLOCATABLE :: becpsi(:)
+    TYPE(bec_type), ALLOCATABLE :: becpsi_list(:)
 
 
     nks = nkstot/nspin 
 
-    IF (.NOT. ALLOCATED(becpsi)) THEN
-      ALLOCATE( becpsi(nks) )
+    IF (.NOT. ALLOCATED(becpsi_list)) THEN
+      ALLOCATE( becpsi_list(nks) )
       DO ik = 1,nks
-        CALL allocate_bec_type( nkb, nbnd, becpsi(ik) )
+        CALL allocate_bec_type( nkb, nbnd, becpsi_list(ik) )
       ENDDO
     ENDIF
 
@@ -816,9 +807,9 @@ CONTAINS
       
       npw = ngk(ik)
 
-      CALL compute_becpsi ( npw, igk_k(:,ik), ik, psi, becpsi(ik) )
+      CALL compute_becpsi ( npw, igk_k(:,ik), ik, psi, becpsi_list(ik) )
 
-      CALL store_becxx0(ik, becpsi(ik))
+      CALL store_becxx0(ik, becpsi_list(ik))
 
     ENDDO
 
@@ -826,6 +817,7 @@ CONTAINS
     ! de-symmetrized k+q grid by rotating the ones from the irreducible wedge
     !
     CALL rotate_becxx( nkqs, index_xk, index_sym, xkq_collect )
+
 
   END SUBROUTINE becpsi_init
 
@@ -890,6 +882,23 @@ CONTAINS
     !
   END SUBROUTINE write_coulomb
 
+  SUBROUTINE allocate_bec_var (num_bands)
+    ! This subroutine allocates the becpsi, becphi and rho_bec variables for the Wannier functions
+    USE kinds,                ONLY : DP
+    USE becmod,               ONLY : allocate_bec_type
+    USE ussp,                ONLY : nkb
+
+    IMPLICIT NONE
+
+    INTEGER, INTENT(IN) :: num_bands
+
+    ALLOCATE(rho_bec(num_bands, num_bands, nkb, nkb))
+    rho_bec = CMPLX(0.D0, 0.D0, kind=DP)
+    WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
+    IF (.NOT. ALLOCATED(becpsi%k)) CALL allocate_bec_type(nkb, num_bands, becpsi)
+    IF (.NOT. ALLOCATED(becphi%k)) CALL allocate_bec_type(nkb, num_bands, becphi)   
+
+  END SUBROUTINE allocate_bec_var
 
 END MODULE two_body_int
 

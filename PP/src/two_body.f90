@@ -28,8 +28,8 @@ PROGRAM two_body
   USE klist,              ONLY : nkstot
   USE fft_base,           ONLY : dffts
   USE lsda_mod,           ONLY : nspin
-  USE two_body_int,       ONLY : one_center_int, pw_int, compute_becpsi, build_rhowann, rhowann, write_coulomb &
-                                 rho_ks, rho_bec, build_rhobec, becpsi, becphi
+  USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb &
+                                 becpsi_init, allocate_bec_var
   
   IMPLICIT NONE
   !TYPE(bec_type) :: becpsi  
@@ -66,13 +66,9 @@ PROGRAM two_body
 
   ! Allocate the overlap becpsi
   IF (okpaw .or. okvan) THEN
-    ALLOCATE(rho_bec(num_bands, num_bands, nkb, nkb))
-    rho_bec = CMPLX(0.D0, 0.D0, kind=DP)
-    WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
-    CALL allocate_bec_type( nkb, num_bands, becpsi )
-    CALL allocate_bec_type( nkb, num_bands, becphi )
-    ! becpsi is the overlap between the projectors and the pseudo wavefunctions 
-  ENDIF 
+    ! allocate becpsi,becphi, rho_bec 
+    CALL allocate_bec_var (num_bands)
+  ENDIF
 
   ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
   ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
@@ -80,6 +76,9 @@ PROGRAM two_body
   Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqs = nkstot/nspin
+
+  !for DEBUGGING: create a list of becpsi for all k-points and for k+q 
+  CALL becpsi_init ()
 
   ! loop over the q-points
   DO iq = 1, nqs
@@ -89,12 +88,6 @@ PROGRAM two_body
     
     CALL build_rhowann(iq, num_bands)
     !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
-    CALL build_rhobec(iq, num_bands)
-
-    ! IF (nkb > 0) THEN
-    !   ! compute the becpsi for the current q-point
-    !   CALL compute_becpsi(iq, becpsi, num_bands)
-    ! END IF
 
     WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
     ! loop over the band indexes 
@@ -127,13 +120,17 @@ PROGRAM two_body
   END DO
       
   !sum over different k-points pools
-  CALL mp_sum (Vintegral,  intra_bgrp_comm)
+  CALL mp_sum (Vintegral, intra_bgrp_comm)
+  CALL mp_sum (total_integral, intra_bgrp_comm)
+
+  ! deallocate all
+  CALL deallocate_bec_type(becpsi)
+  CALL deallocate_bec_type(becphi)
+  DEALLOCATE(rhowann)
+  DEALLOCATE(rho_bec)
+
   !print the result
   CALL write_coulomb(Vintegral, total_integral, num_bands)
-
-  ! deallocate becpsi
-  CALL deallocate_bec_type(becpsi)
-  DEALLOCATE(rhowann)
 
   !close all the opened buffers 
   CALL close_buffer  (iuwfc, 'delete')
@@ -141,7 +138,7 @@ PROGRAM two_body
   CALL close_buffer  (iuwfc_wann,'delete')
 
 
-  !DEALLOCATE(total_integral)
+  DEALLOCATE(total_integral)
 
   CALL environment_end ( 'TWO_BODY_INT' )
   !
@@ -381,6 +378,7 @@ SUBROUTINE setup_two_body(num_bands)
 
   if (okvan .or. okpaw): 
   ! initialize grid for k+q in becpsi
+  ! Not needed !!!! use the kcw grid 
     CALL mp_start_exx ( nbnd, ntg_, intra_pool_comm )
     CALL exx_grid_init()
     CALL exx_mp_init()

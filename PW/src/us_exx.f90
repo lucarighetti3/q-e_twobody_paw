@@ -1031,6 +1031,9 @@ MODULE us_exx
       tau_phase = -tpi*( sgn_sym*SUM(tau(:,ia)*xk0) - SUM(tau(:,ma)*xk) )
       !tau_phase = -tpi*( sgn_sym*SUM(tau(:,ia)*xk0) - SUM(rau(:,ia)*xk) )
       tau_fact = CMPLX(COS(tau_phase), SIN(tau_phase), KIND=DP)
+
+      WRITE(stdout,'(a,i4,a,2f12.6,2x,1f12.6)') &
+        "tau_phase for atom ", ia, " is ", tau_phase, tau_fact
 !       tau_fact = 1._dp
       !WRITE(stdout,'(2(3f10.4,2x),5x,1f12.6,2x,2f12.6)') &
       !  tau(:,ia), tau(:,ma), tau_phase, tau_fact
@@ -1058,6 +1061,9 @@ MODULE us_exx
                 becp(ikb, :) = becp(ikb, :) &
                     + D(l_i)%d(m_o,m_i, isym) * tau_fact*CONJG(becp0(okb, :))
               ENDIF
+
+              WRITE(stdout,'5x, 4a') &
+                "becpsi new", becp(ikb,1), 'becpsi old', becp0(okb,1) 
           ENDDO ! m_o
           !ENDDO ! isym
           !
