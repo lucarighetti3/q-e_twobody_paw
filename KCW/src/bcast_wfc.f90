@@ -24,6 +24,8 @@ subroutine bcast_wfc (igk_k_all, ngk_all)
   USE wvfct,             ONLY : npwx
   USE mp,                ONLY : mp_sum
   USE mp_pools,          ONLY : inter_pool_comm
+  USE io_files,       ONLY : nwordwfc
+  USE units_lr,          ONLY : iuwfc
   !
   IMPLICIT NONE
   !
@@ -62,7 +64,8 @@ subroutine bcast_wfc (igk_k_all, ngk_all)
      global_ik = global_ik - (spin_component-1)*nkstot_eff
      igk_k_all(:,global_ik) = igk_k(:,ik)
      ngk_all(global_ik) = ngk(ik)
-     CALL get_buffer ( evc0, lrwfc, iuwfc_wann, ik )
+     CALL get_buffer ( evc0, nwordwfc, iuwfc, ik ) 
+     ! CALL get_buffer ( evc0, lrwfc, iuwfc_wann, ik )
      evc0_aux(:,:,global_ik) = evc0(:,:)
   ENDDO
   !

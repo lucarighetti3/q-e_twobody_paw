@@ -758,7 +758,7 @@ MODULE us_exx
     INTEGER :: jk
     !
     IF (.NOT. okvan) RETURN
-    IF (.NOT. xclib_dft_is('hybrid')) RETURN
+    !IF (.NOT. xclib_dft_is('hybrid')) RETURN
     !
     IF(.NOT. ALLOCATED(becxx0)) THEN
       ALLOCATE( becxx0(nks) )
@@ -1032,7 +1032,7 @@ MODULE us_exx
       !tau_phase = -tpi*( sgn_sym*SUM(tau(:,ia)*xk0) - SUM(rau(:,ia)*xk) )
       tau_fact = CMPLX(COS(tau_phase), SIN(tau_phase), KIND=DP)
 
-      WRITE(stdout,'(a,i4,a,2f12.6,2x,1f12.6)') &
+      WRITE(stdout,'(a,i4,a,1f12.7,2x,1f12.7)') &
         "tau_phase for atom ", ia, " is ", tau_phase, tau_fact
 !       tau_fact = 1._dp
       !WRITE(stdout,'(2(3f10.4,2x),5x,1f12.6,2x,2f12.6)') &
@@ -1062,8 +1062,8 @@ MODULE us_exx
                     + D(l_i)%d(m_o,m_i, isym) * tau_fact*CONJG(becp0(okb, :))
               ENDIF
 
-              WRITE(stdout,'5x, 4a') &
-                "becpsi new", becp(ikb,1), 'becpsi old', becp0(okb,1) 
+              WRITE(stdout,'(5x, a, 1f12.7, a, 1f12.7) ') &
+                "becpsi new: ", becp(ikb,1), "becpsi old: ", becp0(okb,1) 
           ENDDO ! m_o
           !ENDDO ! isym
           !

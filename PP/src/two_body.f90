@@ -13,7 +13,8 @@ PROGRAM two_body
   USE kinds,              ONLY : DP
   USE io_global,          ONLY : stdout, ionode, ionode_id
   USE becmod,             ONLY : allocate_bec_type, deallocate_bec_type, bec_type
-  USE control_kcw,        ONLY : num_wann, nrho, evc0, occ_mat, isq, x_q, iuwfc_wann, iuwfc_wann_allk
+  USE control_kcw,        ONLY : num_wann, nkstot_eff, nrho, evc0, occ_mat, isq, x_q, iuwfc_wann, &
+                                  iuwfc_wann_allk, nqstot
   USE units_lr,           ONLY : iuwfc
   USE uspp,               ONLY : okvan,nkb
   USE wvfct,              ONLY : nbnd, wg, npwx
@@ -26,10 +27,11 @@ PROGRAM two_body
   USE mp_bands,           ONLY : intra_bgrp_comm
   USE mp,                 ONLY : mp_sum
   USE klist,              ONLY : nkstot
-  USE fft_base,           ONLY : dffts
+  USE fft_base,           ONLY : dfftp,dffts
   USE lsda_mod,           ONLY : nspin
-  USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb &
-                                 becpsi_init, allocate_bec_var
+  USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb, &
+                                 becpsi_init, allocate_bec_var, becpsi, becphi, rho_bec, rho_ks, &
+                                 rhowann_opt
   
   IMPLICIT NONE
   !TYPE(bec_type) :: becpsi  
@@ -58,10 +60,14 @@ PROGRAM two_body
   band_indexes = (/ 1, 2, 3, 4, 5, 6, 7, 8/)
   ! allow this to be specified in the input file
 
-  !needed only for non collinear
+  !non collinear not implemented yet
   nrho = 1
-  ALLOCATE(rhowann(dffts%nnr, num_bands, num_bands, nrho))
+  ALLOCATE(rhowann(dfftp%nnr, num_bands, num_bands, nrho))
   rhowann = CMPLX(0.D0, 0.D0, kind=DP)
+  !allocate somewhere else maybe ??
+  ALLOCATE(rhowann_opt(dfftp%nnr, num_bands, num_bands, nrho))
+  rhowann_opt = CMPLX(0.D0, 0.D0, kind=DP)
+  ALLOCATE(rho_ks(dfftp%nnr, nbnd, nbnd, nrho))
   
 
   ! Allocate the overlap becpsi
@@ -75,21 +81,26 @@ PROGRAM two_body
   total_integral = CMPLX(0.D0, 0.D0, kind=DP)
   Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
 
-  nqs = nkstot/nspin
+  nqstot = nkstot_eff
+  nqs = nqstot
+  
 
   !for DEBUGGING: create a list of becpsi for all k-points and for k+q 
-  CALL becpsi_init ()
-
+  ! Printing the rotated becpsi (if NO symmetry involved NO change!)
+  IF (okpaw .or. okvan) THEN
+    CALL becpsi_init ()
+  ENDIF
+  
   ! loop over the q-points
   DO iq = 1, nqs
     !not sure if these 2 are needed (#TODO try without)
-    CALL kcw_prepare_q ( do_band, setup_pw, iq ) 
+    !CALL kcw_prepare_q ( do_band, setup_pw, iq ) 
     CALL kcw_allocate_q ( ) 
     
     CALL build_rhowann(iq, num_bands)
     !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
 
-    WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
+     WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
     ! loop over the band indexes 
     DO b_ind = 1, num_bands
       b_bnd = band_indexes(b_ind)
@@ -110,7 +121,7 @@ PROGRAM two_body
 
             ! compute the total integral of the two-body system by adding the one center and the plane wave integral
             Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
-            total_integral (:,i_bnd, j_bnd, a_bnd, b_bnd) = total_integral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
+            total_integral (:,i_bnd, j_bnd, a_bnd, b_bnd) = total_integral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:) &
                                                             + one_center_integral(:)
           END DO
         END DO
@@ -127,7 +138,9 @@ PROGRAM two_body
   CALL deallocate_bec_type(becpsi)
   CALL deallocate_bec_type(becphi)
   DEALLOCATE(rhowann)
-  DEALLOCATE(rho_bec)
+  !DEALLOCATE(rho_bec)
+  DEALLOCATE(rhowann_opt)
+  !DEALLOCATE(rho_bec_opt)
 
   !print the result
   CALL write_coulomb(Vintegral, total_integral, num_bands)
@@ -159,8 +172,12 @@ SUBROUTINE setup_two_body(num_bands)
   USE mp_pools,           ONLY : npool, intra_pool_comm
   USE mp,                 ONLY : mp_bcast
   USE control_lr,         ONLY : lrpa
-  USE input_parameters,   ONLY :assume_isolated
+  USE input_parameters,   ONLY : assume_isolated
   USE units_lr,           ONLY : iuwfc
+  USE uspp,               ONLY : okvan
+  USE paw_variables,      ONLY : okpaw
+  USE exx_base,           ONLY : exx_mp_init, exx_grid_init
+  USE mp_exx,             ONLY : mp_start_exx
   USE control_kcw         
   USE control_flags,      ONLY : io_level
   USE buffers,            ONLY : open_buffer, close_buffer
@@ -168,8 +185,7 @@ SUBROUTINE setup_two_body(num_bands)
   USE lsda_mod,           ONLY : nspin, isk, lsda
   USE wvfct,              ONLY : nbnd, npwx
   USE noncollin_module,   ONLY : npol
-  USE command_line_options, ONLY:ntg_
-  
+USE command_line_options, ONLY : nband_, ntg_  
 
   IMPLICIT NONE 
   
@@ -326,6 +342,7 @@ SUBROUTINE setup_two_body(num_bands)
     !
   ENDIF
 
+  num_wann = nbnd
   ! ... Open a new buffer to store the KS states in the WANNIER gauge
   !
   iuwfc_wann = 21
@@ -351,7 +368,16 @@ SUBROUTINE setup_two_body(num_bands)
   occ_mat= 0.0_DP
 
   ALLOCATE (evc0(npwx*npol, num_wann) )
-  nkstot_eff = nkstot/nspin
+  
+  IF (nspin == 4) THEN
+    ! Non collinear case not implemented yet
+    CALL errore('output_two_body', 'non-collinear not implemented &
+          for coulomb matrix elements.', 1)
+    !nkstot_eff = nkstot
+  ELSE
+      nkstot_eff = nkstot/nspin
+  ENDIF
+  
   nqs = nkstot_eff
   
   iun_qlist = 127
@@ -376,14 +402,14 @@ SUBROUTINE setup_two_body(num_bands)
   CALL mp_bcast (x_q, ionode_id, intra_image_comm)
   CALL mp_bcast (isq, ionode_id, intra_image_comm)
 
-  if (okvan .or. okpaw): 
+  IF (okvan .or. okpaw) THEN 
   ! initialize grid for k+q in becpsi
   ! Not needed !!!! use the kcw grid 
-    CALL mp_start_exx ( nbnd, ntg_, intra_pool_comm )
+    CALL mp_start_exx ( nband_, ntg_, intra_pool_comm )
     CALL exx_grid_init()
     CALL exx_mp_init()
     !CALL exx_div_check()
-
+  ENDIF
   !
   !CALL rotate_ks () 
       

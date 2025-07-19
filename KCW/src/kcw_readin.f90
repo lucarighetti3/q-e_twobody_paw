@@ -313,8 +313,8 @@ SUBROUTINE kcw_readin()
   IF (gamma_only) CALL errore('kcw_readin',&
      'cannot start from pw.x data file using Gamma-point tricks',1)
   !
-  IF (okpaw.or.okvan) CALL errore('kcw_readin',&
-     'The KCW code with US or PAW is not available yet',1)
+!   IF (okpaw.or.okvan) CALL errore('kcw_readin',&
+!      'The KCW code with US or PAW is not available yet',1)
   !
   IF (noncolin) THEN 
     CALL infomsg('kcw_readin','Non-collinear KCW calculation.') 

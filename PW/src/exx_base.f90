@@ -356,8 +356,8 @@ MODULE exx_base
           DO ik = 1, nkqs
             WRITE( stdout, '(3f12.7,5x,2i5)') (xkq_collect(ikq,ik), ikq=1,3), &
                  index_xk(ik), index_sym(ik)
-            WRITE (stdout, '(5x,2a)' ) '(k+q)-points:', xkq_collect(:,index_xk(ik))
-            WRITE (stdout, '(5x,2a)' ) '(k)-points:', xk_collect(:,index_xk(ik))
+            WRITE (stdout, '(5x,a, 3f12.7)' ) '(k+q)-points:', xkq_collect(:,index_xk(ik))
+            WRITE (stdout, '(5x,a, 3f12.7)' ) '(k)-points:', xk_collect(:,index_xk(ik))
           ENDDO
       ELSE
           WRITE( stdout, '(5x,a)' ) "(set verbosity='high' to see the list)"
