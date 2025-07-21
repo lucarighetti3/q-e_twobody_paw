@@ -73,7 +73,7 @@ PROGRAM two_body
 
   ! loop over the q-points
   DO iq = 1, nqs
-    CALL kcw_prepare_q ( do_band, setup_pw, iq ) 
+    !CALL kcw_prepare_q ( do_band, setup_pw, iq ) 
     CALL kcw_allocate_q ( ) 
     CALL build_rhowann(iq, num_bands)
     WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
