@@ -127,7 +127,7 @@ PROGRAM two_body
         END DO
       END DO
     END DO
-    CALL kcw_deallocate_q ( )
+    CALL kcw_deallocate_q ()
   END DO
       
   !sum over different k-points pools
@@ -146,6 +146,8 @@ PROGRAM two_body
   CALL write_coulomb(Vintegral, total_integral, num_bands)
 
   !close all the opened buffers 
+  WRITE(stdout,'(/,5X, "INFO: Closing buffers")')
+  
   CALL close_buffer  (iuwfc, 'delete')
   CALL close_buffer  (iuwfc_wann_allk,'delete')
   CALL close_buffer  (iuwfc_wann,'delete')
