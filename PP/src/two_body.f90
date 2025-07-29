@@ -113,11 +113,17 @@ PROGRAM two_body
             
             ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
             IF (okpaw) THEN
-              CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
+
+              WRITE (stdout, '(5x,A)') 'computing one center integral' 
+              !CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
             ENDIF 
+
+            !WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1) 
             
             ! compute the plane wave integral of the two-body system 
             CALL pw_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
+
+            !WRITE (stdout, '(5x,A, 2ES24.16)') 'pw_integral=', pw_integral(1)
 
             ! compute the total integral of the two-body system by adding the one center and the plane wave integral
             Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)

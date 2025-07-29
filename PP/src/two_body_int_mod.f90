@@ -42,6 +42,7 @@ CONTAINS
       USE paw_variables,      ONLY : okpaw
       USE paw_exx,            ONLY : PAW_init_fock_kernel, ke, PAW_rho_lm_ij
       !USE paw_onecenter,      ONLY: PAW_h_potential
+      USE noncollin_module,     ONLY : nspin_mag
 
       
       IMPLICIT NONE
@@ -57,7 +58,7 @@ CONTAINS
       ! ... local variables
       INTEGER, INTENT(IN) :: num_bands
       INTEGER :: num_wann
-      INTEGER :: np, ia
+      INTEGER :: np, ia, is
       INTEGER :: lh, mh, ch, dh
       !indexes of the AE wave functions
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
@@ -72,6 +73,7 @@ CONTAINS
 
 
       num_wann = num_bands
+      one_center_integral = ZERO
 
       !Add computation of k+q and p'+q for becpsi 
       !Rotate with U_mat (Wannier functions): U^*_in * becpsi(k,n) * becpsi(k+q,m) U_am
@@ -81,32 +83,34 @@ CONTAINS
           IF ( upf(np)%tpawp ) THEN
             DO ia = 1, nat
             ! loop over the atoms
-            IF (ityp(ia)==np) THEN
-              lmcd0 = ofsbeta(ia)
-              ! The first beta function (index in the solid) for each atom
-              ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
-              DO dh = 1, nh(np)
-                d_kb = lmcd0 + dh
-                DO ch = 1, nh(np)
-                  c_kb = lmcd0 + ch
-                  DO mh = 1, nh(np)
-                    m_kb = lmcd0 + mh
-                    DO lh = 1, nh(np)
-                      l_kb = lmcd0 + lh
-                      ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see also Overleaf):
-                      ! TODO: check why there was minus in paw_exx.f90
-                      one_center_integral(:) = one_center_integral(:) + 0.5_dp * ke(np)%k(lh,mh,ch,dh) &
-                                               * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
-                                               * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
-                                    !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
-                                    !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
-                      !
-                    ENDDO !lh
-                  ENDDO !mh
-                ENDDO !ch
-              ENDDO !dh
-              !
-            END IF
+              IF (ityp(ia)==np) THEN
+                lmcd0 = ofsbeta(ia)
+                ! The first beta function (index in the solid) for each atom
+                ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
+                DO dh = 1, nh(np)
+                  d_kb = lmcd0 + dh
+                  DO ch = 1, nh(np)
+                    c_kb = lmcd0 + ch
+                    DO mh = 1, nh(np)
+                      m_kb = lmcd0 + mh
+                      DO lh = 1, nh(np)
+                        l_kb = lmcd0 + lh
+                        ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see also Overleaf):
+                        ! TODO: check why there was minus in paw_exx.f90
+                        DO is= 1, nspin_mag
+                          one_center_integral(is) = one_center_integral(is) + 0.5_dp * ke(np)%k(lh,mh,ch,dh) &
+                                                  * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
+                                                  * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
+                                        !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
+                                        !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
+                          !
+                        ENDDO
+                      ENDDO !lh
+                    ENDDO !mh
+                  ENDDO !ch
+                ENDDO !dh
+                !
+              END IF
             ENDDO ! nat
           END IF 
         ENDDO
@@ -219,17 +223,15 @@ CONTAINS
       rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
 
       !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
-      !TODO: remove the xc contribution the pot,check the divergence at g=0 
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
       !write to stdout the sum of delta_vg 1st component
       IF (i_wann == j_wann .AND. a_wann == b_wann .AND. b_wann == a_wann) THEN
-        WRITE(stdout, '(  8X, "The sum of delta_vg is ", 3F12.7)') SUM( REAL(delta_vg(:,1)) )
-        WRITE(stdout, '(  8X, "The sum of rho_g is ", 3F12.7)') SUM( REAL(rhog_ia_wann(:,1)) )
+        !WRITE(stdout, '(  8X, "The sum of delta_vg is ", 3F12.7)') SUM( REAL(delta_vg(:,1)) )
+        !WRITE(stdout, '(  8X, "The sum of rho_g is ", 3F12.7)') SUM( REAL(rhog_ia_wann(:,1)) )
       END IF 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
       DO is = 1, nspin_mag !one for spin component, other for non spin component
-        ! do not take into account different spin correctly !!!! 
         pw_integral(is) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ia_wann(:,ip))  
       ENDDO
 
@@ -389,6 +391,7 @@ CONTAINS
     IF (allocated(rhowann)) rhowann = ZERO
     IF (allocated(rhowann_opt)) rhowann_opt = ZERO
     IF (allocated(rho_bec)) rho_bec = ZERO
+    IF (allocated(rho_bec_opt)) rho_bec_opt = ZERO
     IF (allocated(rho_ks)) rho_ks = ZERO 
        
 
@@ -453,12 +456,10 @@ CONTAINS
           CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
           !!The wfc in R-space at k
           DO ip = 1,npol  
-            rho_ks(:, mband, nband, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)/(nkstot_eff)
+            rho_ks(:, mband, nband, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)
             IF (okvan .or. okpaw) THEN
-              !! Initialize the real-space augmentation charge
-              CALL qpointlist(dfftp, tabp) 
-              !! Add the augmentation charge to the KS density for band n,m
-              CALL addus_r (rho_ks(:, mband, nband,:), becphi%k(:,nband), becpsi%k(:,mband))              
+              !! Add the augmentation charge to the KS density for band m, n
+              CALL addus_r (rho_ks(:, mband, nband,1), becphi%k(:,mband), becpsi%k(:,nband))              
             ENDIF
 
           ENDDO 
@@ -532,14 +533,13 @@ CONTAINS
 
     IF ( .NOT. has_disentangle) dim_ks = num_wann
     
-    ! We are already inside a loop over n,m and ik 
     ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
-    
     rhowann_opt = ZERO
+
     ! Disentangle matrix is identity if there is no disentangle
     DO nband = 1, dim_ks
       DO mband = 1, dim_ks
-        rho_aux(:) = rho_ks(:, mband, nband, 1)
+        rho_aux(:) = rho_ks(:, mband, nband, 1)/nkstot_eff
         DO jband = 1, num_wann
           u_aux = unimatrx_opt(nband, jband, ikq)
           DO iband = 1, num_wann
@@ -553,7 +553,7 @@ CONTAINS
             !                               matmul(rho_ks(ir,:,:,1), unimatrx_opt(:,:,ikq)))
             ! ENDDO
             rhowann_opt(:, iband, jband, 1) = rhowann_opt(:, iband, jband, 1) + conjg(unimatrx_opt(mband, iband, ik)) &
-                                            * rho_aux(:) * u_aux
+                                            * rho_aux(:) * u_aux 
 
             IF (okpaw) THEN
               ! If PAW is used, we need to rotate the becpsi and becphi
@@ -567,8 +567,8 @@ CONTAINS
     ENDDO
     
     ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
-    DO nband = 1, dim_ks
-      DO mband = 1, dim_ks
+    DO nband = 1, num_wann
+      DO mband = 1, num_wann
         rho_aux(:) =  rhowann_opt(:, mband, nband, 1)
         DO jband = 1, num_wann
           u_aux = unimatrx(nband, jband, ikq)
@@ -594,7 +594,7 @@ CONTAINS
 
   END SUBROUTINE rotate_rho_ks
 
-  SUBROUTINE rotate_rho_bec (mband, nband, iband, jband, ik_eff, ikq_eff, uni_opt)
+  SUBROUTINE rotate_rho_bec (mband, nband, iband, jband, ik, ikq, uni_opt)
       ! This subroutine rotates the becpsi and becphi in the Wannier Gauge
       ! It uses the unitary matrix read in read_wannier.f90
       ! The unitary matrix U are stored in unimatrx, unimatrx_opt (if disentangle).
@@ -608,14 +608,14 @@ CONTAINS
       USE uspp_param,            ONLY : upf, nh
       USE buffers,               ONLY : get_buffer
       USE control_kcw,           ONLY : read_unitary_matrix, spin_component, unimatrx,&
-                                      unimatrx_opt,num_wann , kcw_iverbosity
+                                      unimatrx_opt,num_wann , kcw_iverbosity, nkstot_eff
       USE paw_variables,         ONLY : okpaw
       USE ions_base,             ONLY : nat, ityp
 
       IMPLICIT NONE
       
       INTEGER :: ikb , jkb, jh, ih, is, ia
-      INTEGER, INTENT(IN) :: ik_eff , ikq_eff 
+      INTEGER, INTENT(IN) :: ik , ikq 
       INTEGER :: n_orb, nt
       LOGICAL :: uni_opt
       COMPLEX(DP) :: u_aux, cu_aux
@@ -623,11 +623,12 @@ CONTAINS
       INTEGER, INTENT(IN) :: nband , mband , iband , jband 
       
       IF (uni_opt) THEN 
-        u_aux = unimatrx_opt(nband, jband, ikq_eff)
-        cu_aux = conjg(unimatrx_opt(mband, iband, ik_eff))
+        rho_bec_opt = ZERO
+        u_aux = unimatrx_opt(nband, jband, ikq)
+        cu_aux = conjg(unimatrx_opt(mband, iband, ik))
       ELSE
-        u_aux = unimatrx(nband, jband, ikq_eff)
-        cu_aux = conjg(unimatrx(mband, iband, ik_eff))
+        u_aux = unimatrx(nband, jband, ikq)
+        cu_aux = conjg(unimatrx(mband, iband, ik))
       ENDIF
       
       !KCW treat one spin channel at a time
@@ -650,11 +651,11 @@ CONTAINS
                 ! ! For a fixed (jkb, ikb), rotate over bands:
                   ! rho_bec_opt(:, :, jkb, ikb) = matmul(conjg(transpose(unimatrx_opt(:,:,ik_eff))), &
                   !                    matmul(rho_bec(:, :, jkb, ikb), unimatrx_opt(:,:,ikq_eff)))
-              rho_bec_opt (iband, jband, jkb, ikb) = rho_bec(iband, jband, jkb, ikb) + cu_aux &
+                rho_bec_opt (iband, jband, jkb, ikb) = rho_bec(iband, jband, jkb, ikb) + cu_aux &
                                     * CONJG(becphi%k(jkb, mband)) * becpsi%k(ikb, nband) * u_aux
               ELSE 
-              rho_bec (iband, jband, jkb, ikb) = rho_bec(iband, jband, jkb, ikb) + cu_aux &
-                                    * rho_bec_opt (mband, nband, jkb, ikb) * u_aux
+                rho_bec (iband, jband, jkb, ikb) = rho_bec(iband, jband, jkb, ikb) + cu_aux &
+                                    * rho_bec_opt (mband, nband, jkb, ikb) * u_aux 
               ENDIF
 
             ENDDO
@@ -664,7 +665,7 @@ CONTAINS
     
   END SUBROUTINE rotate_rho_bec
 
-  SUBROUTINE addus_r( rho, becphi_n, becpsi_m )
+  SUBROUTINE addus_r( rho, becphi_m, becpsi_n )
       !------------------------------------------------------------------------
       !! This routine adds to the charge density the part which is due to
       !! the US augmentation, in real space. 
@@ -675,18 +676,20 @@ CONTAINS
       USE ions_base,        ONLY : nat, ityp
       USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbeta
       USE uspp_param,       ONLY : upf, nh
+      USE paw_variables,   ONLY : okpaw
       USE noncollin_module, ONLY : nspin_mag
       USE fft_rho,          ONLY : rho_r2g
       USE fft_base,         ONLY : dfftp
       USE realus,           ONLY : tabp
+      USE control_kcw,  ONLY : nkstot_eff
 
       !
       IMPLICIT NONE
       ! The charge density to be augmented (in real space !!)
-      COMPLEX(kind=dp), INTENT(inout) :: rho(:,:)
+      COMPLEX(kind=dp), INTENT(inout) :: rho(:)
 
       
-      COMPLEX(DP), INTENT(IN) :: becphi_n(:), becpsi_m(:)
+      COMPLEX(DP), INTENT(IN) :: becphi_m(:), becpsi_n(:)
       INTEGER  :: ia, nt, ir, irb, ih, jh, mbia
       INTEGER  :: ikb, jkb
       
@@ -697,7 +700,7 @@ CONTAINS
 #endif
       !
       !
-      IF ( .not. okvan ) RETURN
+      !IF ( .not. okvan .and. .not. okpaw ) RETURN
       !
       CALL start_clock( 'addusdens' )
       !
@@ -718,7 +721,7 @@ CONTAINS
               jkb = ofsbeta(ia) + jh
               DO ir = 1, mbia
                   irb = tabp(ia)%box(ir)
-                  rho(irb,1) = rho(irb,1) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_n(ikb))*becpsi_m(jkb)
+                  rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
                   ! need to pass becphi and becpsi in KS indexes, at k and k+q points
                   ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
               ENDDO
@@ -758,8 +761,8 @@ CONTAINS
       !! \(\langle\beta|\phi\rangle\) for this k or k+q point 
       TYPE(bec_type), INTENT(INOUT) :: bec_psi 
       COMPLEX(DP), INTENT(IN)  :: psi(:, :)      
-      
-      REAL(DP), INTENT(IN) :: xq(3)
+
+      REAL(DP), INTENT(IN) :: xq(:)
       !! k or k+q vector (2pi/a units)
       !COMPLEX(DP), ALLOCATABLE :: vkb(:,:) ! |beta_I>
 
@@ -837,7 +840,7 @@ CONTAINS
     INTEGER, INTENT(IN)  ::    num_bands
     CHARACTER(len=1024)  ::    filename  
     INTEGER              ::    i_bnd, j_bnd, a_bnd, b_bnd, is
-    COMPLEX(DP), INTENT(IN)      ::    Vintegral(:, :, :, :, :), total_integral(:, :, :, :, :) 
+    COMPLEX(DP), INTENT(IN)      ::   Vintegral(:, :, :, :, :), total_integral(:, :, :, :, :) 
     
     !
     num_wann = num_bands
@@ -891,6 +894,8 @@ CONTAINS
     USE uspp,                ONLY : nkb
     USE io_global,           ONLY : stdout
     USE wvfct,               ONLY : nbnd
+    USE fft_base,             ONLY : dfftp
+    USE realus,               ONLY : tabp, qpointlist
 
     IMPLICIT NONE
 
@@ -903,6 +908,9 @@ CONTAINS
     WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
     CALL allocate_bec_type(nkb, nbnd, becpsi)
     CALL allocate_bec_type(nkb, nbnd, becphi)   
+
+    !! Initialize the real-space augmentation charge
+    CALL qpointlist(dfftp, tabp) 
 
   END SUBROUTINE allocate_bec_var
 
