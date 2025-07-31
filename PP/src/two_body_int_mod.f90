@@ -62,15 +62,9 @@ CONTAINS
       INTEGER :: lh, mh, ch, dh
       !indexes of the AE wave functions
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
-  
-      ! compute <beta_I|psi_j,k+q> for the entire 
-      ! de-symmetrized k+q grid by rotating the ones from the irreducible wedge
-      !NEEDED????
-      !CALL rotate_becxx( nkqs, index_xk, index_sym, xkq_collect )
 
       ! compute the integral of the all-electron wfns = K_ijlk : Eq. 33 Ref. 1 
       CALL PAW_init_fock_kernel() 
-
 
       num_wann = num_bands
       one_center_integral = ZERO
@@ -95,8 +89,7 @@ CONTAINS
                       m_kb = lmcd0 + mh
                       DO lh = 1, nh(np)
                         l_kb = lmcd0 + lh
-                        ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see also Overleaf):
-                        ! TODO: check why there was minus in paw_exx.f90
+                        ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                         DO is= 1, nspin_mag
                           one_center_integral(is) = one_center_integral(is) + 0.5_dp * ke(np)%k(lh,mh,ch,dh) &
                                                   * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
@@ -137,6 +130,7 @@ CONTAINS
       USE lsda_mod,             ONLY : nspin
       USE noncollin_module,     ONLY : nspin_mag
       USE fft_interfaces,       ONLY : fwfft
+      USE gvect,                ONLY : ngm
       USE gvecs,                ONLY : ngms
       USE cell_base,            ONLY : omega
       !local number of smooth G-vectors
@@ -222,6 +216,9 @@ CONTAINS
       ! compute the wannier density in G-space
       rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
 
+      WRITE(stdout,*) b_wann, j_wann 
+      WRITE(stdout, *) 'rhor', SUM(REAL(rhor(:,ip)))
+
       !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
@@ -265,7 +262,6 @@ CONTAINS
       USE io_global,            ONLY : stdout
       USE fft_base,             ONLY : dffts
       USE klist,                ONLY : nkstot,xk, nelec, nelup, neldw
-      USE gvecs,                ONLY : ngms
       !local number of smooth G-vectors
       USE cell_base,             ONLY : at
       USE wvfct,                ONLY : npwx, nbnd
@@ -457,19 +453,14 @@ CONTAINS
           !!The wfc in R-space at k
           DO ip = 1,npol  
             rho_ks(:, mband, nband, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)
-            IF (okvan .or. okpaw) THEN
+            ! ... The ks-orbital density in real space
+            ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]] 
+          END DO
+          IF (okvan .or. okpaw) THEN
               !! Add the augmentation charge to the KS density for band m, n
-              CALL addus_r (rho_ks(:, mband, nband,1), becphi%k(:,mband), becpsi%k(:,nband))              
-            ENDIF
-
-          ENDDO 
-          ! ... The ks-orbital density in real space
-          ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]] 
-          ! num_wann = num_bands    
-          ! CALL rotate_rho_ks(ik, ikq, rho_ks_nm, nband, mband) 
-          ! ! ... Rotate the KS density in r-space to the Wannier Gauge  
-          ! ! ... Rotate the KS density in r-space to the Wannier Gauge  
-
+            CALL addus_r (rho_ks(:, mband, nband,1), becphi%k(:,mband), becpsi%k(:,nband))              
+          ENDIF
+        !
         ENDDO ! mband
       ENDDO ! nbands
       num_wann = num_bands    
@@ -674,6 +665,8 @@ CONTAINS
       !! Adapted from addusdens_r in realus.f90 
       !
       USE ions_base,        ONLY : nat, ityp
+      USE kinds,           ONLY : DP
+      USE io_global,      ONLY : stdout
       USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbeta
       USE uspp_param,       ONLY : upf, nh
       USE paw_variables,   ONLY : okpaw
@@ -692,35 +685,29 @@ CONTAINS
       COMPLEX(DP), INTENT(IN) :: becphi_m(:), becpsi_n(:)
       INTEGER  :: ia, nt, ir, irb, ih, jh, mbia
       INTEGER  :: ikb, jkb
+      COMPLEX(DP) :: aug_charge(dfftp%nnr)
       
-      
-#if defined (__DEBUG)
-      CHARACTER(len=80) :: msg
-      REAL(kind=dp) :: charge
-#endif
-      !
-      !
+      aug_charge= ZERO
+
       !IF ( .not. okvan .and. .not. okpaw ) RETURN
       !
       CALL start_clock( 'addusdens' )
-      !
       
       !DO is = 1, nspin_mag
       DO ia = 1, nat
             !
         mbia = tabp(ia)%maxbox
         IF ( mbia == 0 ) CYCLE
-        !
         nt = ityp(ia)
         IF ( .not. upf(nt)%tvanp ) CYCLE
         !
-        
         DO ih = 1, nh(nt)
           ikb = ofsbeta(ia) + ih
-            DO jh = ih, nh(nt)  
+            DO jh = 1, nh(nt)  
               jkb = ofsbeta(ia) + jh
               DO ir = 1, mbia
                   irb = tabp(ia)%box(ir)
+                  aug_charge(irb) = aug_charge(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
                   rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
                   ! need to pass becphi and becpsi in KS indexes, at k and k+q points
                   ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
@@ -728,6 +715,8 @@ CONTAINS
             ENDDO
         ENDDO
       ENDDO
+
+      WRITE(stdout,'(  8X, "The sum of the augmentation charge is ", F12.7)') SUM(REAL(aug_charge))
          !
       !NOT needed probably, since rho is in real space
       ! CALL rho_r2g( dfftp, rhor, rhog )

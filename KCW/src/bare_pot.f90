@@ -18,10 +18,10 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   USE fft_base,             ONLY : dffts, dfftp
   USE fft_interfaces,       ONLY : fwfft, invfft
   USE gvecs,                ONLY : ngms
+  USE gvect,                ONLY : ngm, g
   USE lsda_mod,             ONLY : nspin
   USE cell_base,            ONLY : tpiba2, omega
   USE control_kcw,          ONLY : spin_component, kcw_iverbosity, x_q, nrho
-  USE gvect,                ONLY : g
   USE qpoint,               ONLY : xq
   USE constants,            ONLY : e2, fpi
   USE eqv,                  ONLY : dmuxc
@@ -42,13 +42,13 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   !
   IMPLICIT NONE
   !
-  COMPLEX(DP), INTENT (OUT) :: rhog(ngms,nrho)
+  COMPLEX(DP), INTENT (OUT) :: rhog(ngms, nrho)
   ! ... periodic part of wannier density in G-space
   !
-  COMPLEX(DP), INTENT (OUT) :: delta_vg(ngms,nspin_mag)
+  COMPLEX(DP), INTENT (OUT) :: delta_vg(ngms, nspin_mag)
   ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space
   !
-  COMPLEX(DP), INTENT (OUT) :: delta_vg_(ngms,nspin_mag)
+  COMPLEX(DP), INTENT (OUT) :: delta_vg_(ngms, nspin_mag)
   ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
   !
   COMPLEX(DP), INTENT (OUT) :: vh_rhog(ngms)
@@ -90,7 +90,15 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   ! ... The hartree potential with th q+g=0 component set to zero
   !
   COMPLEX(DP), ALLOCATABLE :: rhor_(:,:)
+  INTEGER :: aug_r
   !
+  WRITE(stdout, *) 'rhor', SUM(REAL(rhor(:,1)))
+
+  aug_r = dfftp%nnr - dffts%nnr
+
+  WRITE (stdout, *) 'aug_r', aug_r
+  !WRITE (stdout, *) 'rhor_aug', SUM(REAL(rhor(aug_r:,1)))
+  
   !! The periodic part of the orbital density in g space  
   DO ip=1,nrho !<---CONSIDER TO SUBSTITUTE WITH nspin_mag
       aux(:) = rhor(:,ip)/omega
