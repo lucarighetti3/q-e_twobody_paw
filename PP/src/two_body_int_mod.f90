@@ -182,11 +182,11 @@ CONTAINS
       !  ... Allocate relevant quantities ...
       !!! PROBABLY THIS IS TOO MUCH TIME INSIDE THE LOOP (ALLOCATE AND DEALLOCATE)  
       ! 
-      ALLOCATE(rhog_ia_wann(ngms,nrho))
-      ALLOCATE(rhog_bj_wann(ngms,nrho))
-      ALLOCATE(delta_vg(ngms,nspin_mag))
-      ALLOCATE(delta_vg_(ngms,nspin_mag))
-      ALLOCATE(vh_rhog(ngms))
+      ALLOCATE(rhog_ia_wann(ngm,nrho))
+      ALLOCATE(rhog_bj_wann(ngm,nrho))
+      ALLOCATE(delta_vg(ngm,nspin_mag))
+      ALLOCATE(delta_vg_(ngm,nspin_mag))
+      ALLOCATE(vh_rhog(ngm))
       ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
       ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
       ALLOCATE(rhor(dfftp%nnr,nrho))
@@ -215,12 +215,18 @@ CONTAINS
       
       ! compute the wannier density in G-space
       rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
+      
 
       WRITE(stdout,*) b_wann, j_wann 
       WRITE(stdout, *) 'rhor', SUM(REAL(rhor(:,ip)))
+      WRITE(stdout, *) 'rhog_ia', SUM(REAL(rhog_ia_wann(:,1)))
 
+      
       !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
+
+      WRITE(stdout, *) 'rho_bj', SUM(REAL(rhog_bj_wann(:,1)))
+      WRITE(stdout, *) 'deltav_bj', SUM(REAL(delta_vg(:,1)))
 
       !write to stdout the sum of delta_vg 1st component
       IF (i_wann == j_wann .AND. a_wann == b_wann .AND. b_wann == a_wann) THEN
@@ -363,10 +369,10 @@ CONTAINS
     !! G vector that shift the k+q inside the 1BZ, coordinates of the k point
     !
     
-    COMPLEX(DP) :: evc_k_g (npwx*npol), evc_k_r (dfftp%nnr,npol), phase(dfftp%nnr)
+    COMPLEX(DP) :: evc_k_g (npwx*npol), evc_k_r (dffts%nnr,npol), phase(dffts%nnr)
     !! Auxiliary wfc in reciprocal and real space, the phase associated to the hift k+q-> k'
     !
-    COMPLEX(DP) :: evc_kq_g (npwx*npol), evc_kq_r (dfftp%nnr,npol)
+    COMPLEX(DP) :: evc_kq_g (npwx*npol), evc_kq_r (dffts%nnr,npol)
     !! Auxiliary wfc in reciprocal and real space
     !
     COMPLEX(DP) :: rho_ks_nm(dfftp%nnr, nrho), rho_aug_nm(dfftp%nnr, nrho)
@@ -452,7 +458,7 @@ CONTAINS
           CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
           !!The wfc in R-space at k
           DO ip = 1,npol  
-            rho_ks(:, mband, nband, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)
+            rho_ks(:dffts%nnr, mband, nband, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)
             ! ... The ks-orbital density in real space
             ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]] 
           END DO

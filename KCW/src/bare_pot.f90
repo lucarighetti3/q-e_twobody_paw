@@ -42,31 +42,31 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   !
   IMPLICIT NONE
   !
-  COMPLEX(DP), INTENT (OUT) :: rhog(ngms, nrho)
+  COMPLEX(DP), INTENT (OUT) :: rhog(ngm, nrho)
   ! ... periodic part of wannier density in G-space
   !
-  COMPLEX(DP), INTENT (OUT) :: delta_vg(ngms, nspin_mag)
+  COMPLEX(DP), INTENT (OUT) :: delta_vg(ngm, nspin_mag)
   ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space
   !
-  COMPLEX(DP), INTENT (OUT) :: delta_vg_(ngms, nspin_mag)
+  COMPLEX(DP), INTENT (OUT) :: delta_vg_(ngm, nspin_mag)
   ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
   !
-  COMPLEX(DP), INTENT (OUT) :: vh_rhog(ngms)
+  COMPLEX(DP), INTENT (OUT) :: vh_rhog(ngm)
   ! ... Hartree perturbing potential [f_hxc(r,r') x wann(r')] in G-space
   ! 
-  COMPLEX(DP), INTENT (OUT) :: delta_vr(dffts%nnr,nspin_mag)
+  COMPLEX(DP), INTENT (OUT) :: delta_vr(dfftp%nnr,nspin_mag)
   ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space
   !
-  COMPLEX(DP), INTENT (OUT) :: delta_vr_(dffts%nnr,nspin_mag)
+  COMPLEX(DP), INTENT (OUT) :: delta_vr_(dfftp%nnr,nspin_mag)
   ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
   !
-  COMPLEX(DP), INTENT (IN)  :: rhor(dffts%nnr,nrho)
+  COMPLEX(DP), INTENT (IN)  :: rhor(dfftp%nnr,nrho)
   ! ... periodic part of wannier density in r-space
   !
   INTEGER, INTENT (IN)      :: iq
   ! ... q-point index
   !
-  COMPLEX(DP)               :: aux(dffts%nnr), aux_(dffts%nnr)
+  COMPLEX(DP)               :: aux(dfftp%nnr), aux_(dfftp%nnr)
   ! ... auxiliary vectors 
   !
   COMPLEX(DP), ALLOCATABLE  :: vaux(:)
@@ -83,16 +83,18 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   REAL(DP)                  :: xkq(3), xk(3)
   ! ... coordinate of k and k+q 
   !
-  REAL(DP)                  :: fac(ngms)
+  REAL(DP)                  :: fac(dfftp%ngm)
   ! ... Coulomb kernel possibly with the special treatment of the q+g+0 component 
   !
-  COMPLEX(DP)               :: vh_rhog_g0eq0(ngms)
+  COMPLEX(DP)               :: vh_rhog_g0eq0(dfftp%ngm)
   ! ... The hartree potential with th q+g=0 component set to zero
   !
   COMPLEX(DP), ALLOCATABLE :: rhor_(:,:)
   INTEGER :: aug_r
   !
   WRITE(stdout, *) 'rhor', SUM(REAL(rhor(:,1)))
+
+  ngms = ngm
 
   aug_r = dfftp%nnr - dffts%nnr
 
@@ -102,8 +104,8 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   !! The periodic part of the orbital density in g space  
   DO ip=1,nrho !<---CONSIDER TO SUBSTITUTE WITH nspin_mag
       aux(:) = rhor(:,ip)/omega
-      CALL fwfft ('Rho', aux, dffts)  
-      rhog(:,ip) = aux(dffts%nl(:))
+      CALL fwfft ('Rho', aux, dfftp)  
+      rhog(:,ip) = aux(dfftp%nl(:))
   END DO
   !
   delta_vr = ZERO
@@ -113,7 +115,7 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   ! .. First the xc contribution
   !
   IF (.NOT. lrpa) THEN 
-    ALLOCATE ( rhor_(dffts%nnr,nspin_mag) )
+    ALLOCATE ( rhor_(dfftp%nnr,nspin_mag) )
     rhor_ = CMPLX(0.D0,0.D0,kind=DP)
     IF (nspin_mag == 4) THEN
       rhor_=rhor/omega
@@ -169,10 +171,10 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   !
   aux=(0.d0,0.d0)
   aux_=(0.d0,0.d0)
-  aux(dffts%nl(:))  = vh_rhog(:)                    ! G-space components of the Hartree potential
-  aux_(dffts%nl(:)) = vh_rhog_g0eq0(:)
-  CALL invfft ('Rho', aux, dffts)
-  CALL invfft ('Rho', aux_, dffts)
+  aux(dfftp%nl(:))  = vh_rhog(:)                    ! G-space components of the Hartree potential
+  aux_(dfftp%nl(:)) = vh_rhog_g0eq0(:)
+  CALL invfft ('Rho', aux, dfftp)
+  CALL invfft ('Rho', aux_, dfftp)
   !
   IF (nspin_mag==4 .and. domag) THEN    ! Perturbing potential due to Hartree
     delta_vr(:,1) = delta_vr(:,1)   + aux(:)
@@ -192,11 +194,11 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
     aux(:) = delta_vr(:,is)
     aux_(:) = delta_vr_(:,is) 
     !
-    CALL fwfft ('Rho', aux, dffts)
-    CALL fwfft ('Rho', aux_, dffts)
+    CALL fwfft ('Rho', aux, dfftp)
+    CALL fwfft ('Rho', aux_, dfftp)
     !
-    delta_vg(:,is)  = aux(dffts%nl(:))
-    delta_vg_(:,is) = aux_(dffts%nl(:))
+    delta_vg(:,is)  = aux(dfftp%nl(:))
+    delta_vg_(:,is) = aux_(dfftp%nl(:))
     !
   ENDDO
   !
