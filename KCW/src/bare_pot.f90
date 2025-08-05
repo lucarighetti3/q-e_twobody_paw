@@ -92,7 +92,7 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   COMPLEX(DP), ALLOCATABLE :: rhor_(:,:)
   INTEGER :: aug_r
   !
-  WRITE(stdout, *) 'rhor', SUM(REAL(rhor(:,1)))
+  WRITE(stdout, *) 'rhor bj', SUM(REAL(rhor(:,1)))
 
   ngms = ngm
 
@@ -103,7 +103,7 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   
   !! The periodic part of the orbital density in g space  
   DO ip=1,nrho !<---CONSIDER TO SUBSTITUTE WITH nspin_mag
-      aux(:) = rhor(:,ip)/omega
+      aux(:) = rhor(:,ip)
       CALL fwfft ('Rho', aux, dfftp)  
       rhog(:,ip) = aux(dfftp%nl(:))
   END DO
@@ -118,9 +118,9 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
     ALLOCATE ( rhor_(dfftp%nnr,nspin_mag) )
     rhor_ = CMPLX(0.D0,0.D0,kind=DP)
     IF (nspin_mag == 4) THEN
-      rhor_=rhor/omega
+      rhor_=rhor
     ELSE
-      rhor_(:,spin_component) = rhor(:,1)/omega
+      rhor_(:,spin_component) = rhor(:,1)
     ENDIF
     CALL dv_of_drho_xc(delta_vr, rhor_)
     DEALLOCATE (rhor_)

@@ -115,7 +115,8 @@ PROGRAM two_body
             IF (okpaw) THEN
 
               WRITE (stdout, '(5x,A)') 'computing one center integral' 
-              !CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
+              CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
+              WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1)
             ENDIF 
 
             !WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1) 

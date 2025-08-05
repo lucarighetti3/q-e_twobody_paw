@@ -129,13 +129,16 @@ CONTAINS
       USE klist,                ONLY : nkstot
       USE lsda_mod,             ONLY : nspin
       USE noncollin_module,     ONLY : nspin_mag
-      USE fft_interfaces,       ONLY : fwfft
+      USE fft_interfaces,       ONLY : fwfft, invfft, fft_interpolate
+      USE fft_rho,            ONLY : rho_r2g
       USE gvect,                ONLY : ngm
       USE gvecs,                ONLY : ngms
       USE cell_base,            ONLY : omega
       !local number of smooth G-vectors
       USE wvfct,                ONLY : npwx
       !npwx: maximum number of PW for wavefunctions
+      USE fft_helper_subroutines, ONLY : fftx_oned2threed
+      
       
       IMPLICIT NONE
       INTEGER, INTENT(IN) :: iq 
@@ -167,12 +170,15 @@ CONTAINS
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space
       COMPLEX(DP), ALLOCATABLE     :: delta_vr_(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE     :: rhor(:,:)
+      COMPLEX(DP), ALLOCATABLE     :: rhog(:,:)
       ! ... periodic part of wannier density in r-space
+      COMPLEX(DP), ALLOCATABLE        :: rhor(:,:)
       INTEGER                      :: is
       !INTEGER                      :: spin_index
 !
       COMPLEX(DP) , INTENT(OUT)    :: pw_integral(:)
+      COMPLEX(DP) :: psi(dfftp%nnr)
+      INTEGER :: ir
       
       !nrho=1
       ip=1
@@ -183,6 +189,7 @@ CONTAINS
       !!! PROBABLY THIS IS TOO MUCH TIME INSIDE THE LOOP (ALLOCATE AND DEALLOCATE)  
       ! 
       ALLOCATE(rhog_ia_wann(ngm,nrho))
+      ALLOCATE (rhog(ngm,nrho))
       ALLOCATE(rhog_bj_wann(ngm,nrho))
       ALLOCATE(delta_vg(ngm,nspin_mag))
       ALLOCATE(delta_vg_(ngm,nspin_mag))
@@ -195,6 +202,7 @@ CONTAINS
       rhog_bj_wann(:,:) = ZERO
       delta_vg_(:,:)  = ZERO
       vh_rhog(:)      = ZERO
+      rhog (:,:) = ZERO
 
       IF (nrho==4) THEN
         CALL errore('output_coulomb', 'non-collinear not implemented &
@@ -209,23 +217,32 @@ CONTAINS
 
       rhor(:,ip) = rhowann(:,i_wann,a_wann,ip) 
       ! transform rho_r to G-space
-      aux(:) = rhor(:,ip)/omega
+      aux(:) = rhor(:,ip)
       CALL fwfft ('Rho', aux, dfftp)  
       rhog_ia_wann(:,ip) = aux(dfftp%nl(:))
+      !CALL rho_r2g (dfftp, rhor(:,1), rhog)
       
+
+      WRITE(stdout,*) ' i a', i_wann, a_wann 
+      WRITE(stdout, *) 'rho_r i a ', SUM(REAL(rhor(:,ip)))
+      WRITE(stdout, *) 'rhog_ia', SUM(REAL(rhog_ia_wann(:,1)))
+      !WRITE(stdout, *) 'rhog_', SUM(REAL(rhog(:,1)))
+
+      CALL fftx_oned2threed( dfftp, psi, rhog_ia_wann(:,1) )
+      CALL invfft( 'Rho', psi, dfftp )
+      DO ir = 1, dfftp%nnr
+        rhor(ir, 1) = DBLE(psi(ir))
+      ENDDO
+      
+      WRITE(stdout, *) 'rho_r ia', SUM(REAL(rhor(:,ip)))
+
       ! compute the wannier density in G-space
       rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
-      
-
-      WRITE(stdout,*) b_wann, j_wann 
-      WRITE(stdout, *) 'rhor', SUM(REAL(rhor(:,ip)))
-      WRITE(stdout, *) 'rhog_ia', SUM(REAL(rhog_ia_wann(:,1)))
-
       
       !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
       CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
-      WRITE(stdout, *) 'rho_bj', SUM(REAL(rhog_bj_wann(:,1)))
+      WRITE(stdout, *) 'rhog_bj', SUM(REAL(rhog_bj_wann(:,1)))
       WRITE(stdout, *) 'deltav_bj', SUM(REAL(delta_vg(:,1)))
 
       !write to stdout the sum of delta_vg 1st component
@@ -332,7 +349,7 @@ CONTAINS
     USE fft_base,             ONLY : dffts,dfftp
     USE realus,               ONLY : tabp, qpointlist
     USE fft_wave,             ONLY : invfft_wave
-    USE fft_interfaces,       ONLY : invfft
+    USE fft_interfaces,       ONLY : invfft, fft_interpolate
     USE klist,                ONLY : nkstot, xk, igk_k, ngk, nks
     USE mp,                   ONLY : mp_sum
     USE control_kcw,          ONLY : evc0, x_q, nkstot_eff, iuwfc_wann, iuwfc_wann_allk, spin_component, & 
@@ -344,11 +361,14 @@ CONTAINS
     USE cell_base,            ONLY : at
     USE paw_variables,        ONLY : okpaw
     USE uspp,                 ONLY : okvan
+    USE cell_base,            ONLY : omega
     USE mp_pools,             ONLY : inter_pool_comm
     USE lsda_mod,             ONLY : lsda, current_spin, isk, nspin
     USE io_global,            ONLY : stdout
     USE io_files,             ONLY : nwordwfc
     USE units_lr,             ONLY :  iuwfc
+    USE gvecs,              ONLY : doublegrid
+    
     ! 
     !
     IMPLICIT NONE
@@ -375,8 +395,8 @@ CONTAINS
     COMPLEX(DP) :: evc_kq_g (npwx*npol), evc_kq_r (dffts%nnr,npol)
     !! Auxiliary wfc in reciprocal and real space
     !
-    COMPLEX(DP) :: rho_ks_nm(dfftp%nnr, nrho), rho_aug_nm(dfftp%nnr, nrho)
-    !! The plane-wave part of rho_q in KS basis, the augmentation rho_q in KS basis
+    COMPLEX(DP) :: rho_ks_nm(dffts%nnr, nrho)
+    !! The plane-wave part of rho_q in KS basis
 
     INTEGER, EXTERNAL :: global_kpoint_index
     !! The global index of k-points
@@ -458,13 +478,20 @@ CONTAINS
           CALL invfft_wave (npwx, npw_k, igk_k (:,ik), evc_k_g , evc_k_r )
           !!The wfc in R-space at k
           DO ip = 1,npol  
-            rho_ks(:dffts%nnr, mband, nband, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:)
+            rho_ks_nm(:, 1) = conjg(evc_k_r (:,ip)) * evc_kq_r(:,ip) * phase(:) / omega
             ! ... The ks-orbital density in real space
             ! ... rho_q(r) = sum_k [ evc_k,v(r)* evc_k+q,v(r)] = sum_k [ evc_k,v(r)* evc_k',v(r) exp[-iG_bar r]] 
           END DO
+          
+          IF (doublegrid) THEN
+            CALL fft_interpolate (dffts, rho_ks_nm(:,1), dfftp, rho_ks(:,mband, nband, 1))
+          ELSE
+            rho_ks(:, mband, nband, 1) = rho_ks_nm(:, 1)
+          ENDIF
+          
           IF (okvan .or. okpaw) THEN
-              !! Add the augmentation charge to the KS density for band m, n
-            CALL addus_r (rho_ks(:, mband, nband,1), becphi%k(:,mband), becpsi%k(:,nband))              
+            !! Add the augmentation charge to the KS density for band m, n
+            CALL addus_r (rho_ks(:, mband, nband, 1), becphi%k(:,mband), becpsi%k(:,nband))              
           ENDIF
         !
         ENDDO ! mband
@@ -723,6 +750,7 @@ CONTAINS
       ENDDO
 
       WRITE(stdout,'(  8X, "The sum of the augmentation charge is ", F12.7)') SUM(REAL(aug_charge))
+      WRITE(stdout,'(  8X, "rhor is", F12.7)') SUM(REAL(rho))
          !
       !NOT needed probably, since rho is in real space
       ! CALL rho_r2g( dfftp, rhor, rhog )
