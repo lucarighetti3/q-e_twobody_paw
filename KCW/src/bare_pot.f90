@@ -92,15 +92,10 @@ SUBROUTINE bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, de
   COMPLEX(DP), ALLOCATABLE :: rhor_(:,:)
   INTEGER :: aug_r
   !
-  WRITE(stdout, *) 'rhor bj', SUM(REAL(rhor(:,1)))
-
   ngms = ngm
 
   aug_r = dfftp%nnr - dffts%nnr
 
-  WRITE (stdout, *) 'aug_r', aug_r
-  !WRITE (stdout, *) 'rhor_aug', SUM(REAL(rhor(aug_r:,1)))
-  
   !! The periodic part of the orbital density in g space  
   DO ip=1,nrho !<---CONSIDER TO SUBSTITUTE WITH nspin_mag
       aux(:) = rhor(:,ip)

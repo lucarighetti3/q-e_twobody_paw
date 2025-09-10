@@ -28,6 +28,7 @@ PROGRAM two_body
   USE mp,                 ONLY : mp_sum
   USE klist,              ONLY : nkstot
   USE fft_base,           ONLY : dfftp,dffts
+  USE paw_exx,            ONLY : PAW_init_fock_kernel
   USE lsda_mod,           ONLY : nspin
   USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb, &
                                  becpsi_init, allocate_bec_var, becpsi, becphi, rho_bec, rho_ks, &
@@ -57,7 +58,7 @@ PROGRAM two_body
   ! and setup all the PW and KCW variables needed for the calculation
 
   ALLOCATE(band_indexes(num_bands))
-  band_indexes = (/ 1, 2, 3, 4, 5, 6, 7, 8/)
+  band_indexes = (/ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10/)
   ! allow this to be specified in the input file
 
   !non collinear not implemented yet
@@ -76,6 +77,11 @@ PROGRAM two_body
     CALL allocate_bec_var (num_bands)
   ENDIF
 
+  IF (okpaw) THEN 
+    ! compute the integral of the all-electron wfns = K_ijlk : Eq. 33 Ref. 1 
+    CALL PAW_init_fock_kernel() 
+  ENDIF 
+
   ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
   ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
   total_integral = CMPLX(0.D0, 0.D0, kind=DP)
@@ -87,9 +93,9 @@ PROGRAM two_body
 
   !for DEBUGGING: create a list of becpsi for all k-points and for k+q 
   ! Printing the rotated becpsi (if NO symmetry involved NO change!)
-  IF (okpaw .or. okvan) THEN
-    CALL becpsi_init ()
-  ENDIF
+  ! IF (okpaw .or. okvan) THEN
+  !   CALL becpsi_init ()
+  ! ENDIF
   
   ! loop over the q-points
   DO iq = 1, nqs
@@ -114,9 +120,11 @@ PROGRAM two_body
             ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
             IF (okpaw) THEN
 
-              WRITE (stdout, '(5x,A)') 'computing one center integral' 
+              !WRITE (stdout, '(5x,A)') 'computing one center integral' 
               CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
-              WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1)
+              IF (REAL(one_center_integral(1)) > 1E-10) THEN
+                WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1)
+              END IF
             ENDIF 
 
             !WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1) 
