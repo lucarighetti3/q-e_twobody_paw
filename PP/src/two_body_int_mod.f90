@@ -72,8 +72,20 @@ CONTAINS
       one_center_integral = ZERO
       weight_q = 1.D0/nqstot
 
-      !Add computation of k+q and p'+q for becpsi 
       !Rotate with U_mat (Wannier functions): U^*_in * becpsi(k,n) * becpsi(k+q,m) U_am
+      
+      ! Precompute rho_ik and rho_lj
+      allocate(rho_ik(nh(np),nh(np)), rho_lj(nh(np),nh(np)))
+      do lh=1,nh(np)
+        do mh=1,nh(np)
+          rho_ik(lh,mh) = rho_bec(i_wann,a_wann,lmcd0+lh,lmcd0+mh)
+        enddo
+      enddo
+      do ch=1,nh(np)
+        do dh=1,nh(np)
+          rho_lj(ch,dh) = rho_bec(j_wann,b_wann,lmcd0+ch,lmcd0+dh)
+        enddo
+      enddo
 
         DO np = 1, ntyp
         ! loop over the atomic types
@@ -736,7 +748,7 @@ CONTAINS
         ENDDO
       ENDDO
 
-      WRITE(stdout,'(  8X, "The sum of the augmentation charge is ", F12.7)') SUM(REAL(aug_charge))
+      !WRITE(stdout,'(  8X, "The sum of the augmentation charge is ", F12.7)') SUM(REAL(aug_charge))
     
       CALL stop_clock( 'addusdens' )
       !
