@@ -346,16 +346,26 @@ USE command_line_options, ONLY : nband_, ntg_
   IF (read_unitary_matrix) THEN 
     !
     CALL read_wannier ( )
-    if (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Unitary matrix, READ from file")')
+    IF (kcw_iverbosity .gt. 1) WRITE(stdout,'(/,5X, "INFO: Unitary matrix, READ from file")')
     !
   ELSE
     !
+    !In this case we use KS states for integrals, unitary rotation matrix is identity
+    ! We assume the number of KS states in the nscf calculation is defining the indexes of the integrals 
     num_wann = nbnd
+    IF (nbnd /= num_bands) &
+      CALL errore('two_body_setup', 'num_bands should be equal to nbnd in nscf', 1)
+
     num_wann_occ = nint (nelec)/2 ! spin upolarized
     IF (nspin==2) THEN 
       num_wann_occ = nint (nelup) ! Assuming insulating
       IF (spin_component == 2) num_wann_occ = nint (neldw) ! Assuming insulating
     END IF
+    ALLOCATE ( unimatrx( num_bands, num_bands, nkstot_eff) )
+    ALLOCATE (unimatrx_opt(num_bands,num_bands,nkstot_eff))
+    !
+    unimatrx = CMPLX(1.D0, 0.D0, kind=DP)
+    unimatrx_opt = CMPLX(1.D0, 0.D0, kind=DP)
     !
   ENDIF
 

@@ -75,54 +75,54 @@ CONTAINS
       !Rotate with U_mat (Wannier functions): U^*_in * becpsi(k,n) * becpsi(k+q,m) U_am
       
       ! Precompute rho_ik and rho_lj
-      allocate(rho_ik(nh(np),nh(np)), rho_lj(nh(np),nh(np)))
-      do lh=1,nh(np)
-        do mh=1,nh(np)
-          rho_ik(lh,mh) = rho_bec(i_wann,a_wann,lmcd0+lh,lmcd0+mh)
-        enddo
-      enddo
-      do ch=1,nh(np)
-        do dh=1,nh(np)
-          rho_lj(ch,dh) = rho_bec(j_wann,b_wann,lmcd0+ch,lmcd0+dh)
-        enddo
-      enddo
+      ! allocate(rho_ik(nh(np),nh(np)), rho_lj(nh(np),nh(np)))
+      ! do lh=1,nh(np)
+      !   do mh=1,nh(np)
+      !     rho_ik(lh,mh) = rho_bec(i_wann,a_wann,lmcd0+lh,lmcd0+mh)
+      !   enddo
+      ! enddo
+      ! do ch=1,nh(np)
+      !   do dh=1,nh(np)
+      !     rho_lj(ch,dh) = rho_bec(j_wann,b_wann,lmcd0+ch,lmcd0+dh)
+      !   enddo
+      ! enddo
 
-        DO np = 1, ntyp
-        ! loop over the atomic types
-          IF ( upf(np)%tpawp ) THEN
-            DO ia = 1, nat
-            ! loop over the atoms
-              IF (ityp(ia)==np) THEN
-                lmcd0 = ofsbeta(ia)
-                ! The first beta function (index in the solid) for each atom
-                ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
-                DO dh = 1, nh(np)
-                  d_kb = lmcd0 + dh
-                  DO ch = 1, nh(np)
-                    c_kb = lmcd0 + ch
-                    DO mh = 1, nh(np)
-                      m_kb = lmcd0 + mh
-                      DO lh = 1, nh(np)
-                        l_kb = lmcd0 + lh
-                        ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
-                        DO is= 1, nspin_mag
-                          !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
-                          one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
-                                                  * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
-                                                  * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
-                                        !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
-                                        !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
-                          !
-                        ENDDO
-                      ENDDO !lh
-                    ENDDO !mh
-                  ENDDO !ch
-                ENDDO !dh
-                !
-              END IF
-            ENDDO ! nat
-          END IF 
-        ENDDO
+      DO np = 1, ntyp
+      ! loop over the atomic types
+        IF ( upf(np)%tpawp ) THEN
+          DO ia = 1, nat
+          ! loop over the atoms
+            IF (ityp(ia)==np) THEN
+              lmcd0 = ofsbeta(ia)
+              ! The first beta function (index in the solid) for each atom
+              ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
+              DO dh = 1, nh(np)
+                d_kb = lmcd0 + dh
+                DO ch = 1, nh(np)
+                  c_kb = lmcd0 + ch
+                  DO mh = 1, nh(np)
+                    m_kb = lmcd0 + mh
+                    DO lh = 1, nh(np)
+                      l_kb = lmcd0 + lh
+                      ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
+                      DO is= 1, nspin_mag
+                        !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
+                        one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
+                                                * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
+                                                * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
+                                      !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
+                                      !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
+                        !
+                      ENDDO
+                    ENDDO !lh
+                  ENDDO !mh
+                ENDDO !ch
+              ENDDO !dh
+              !
+            END IF
+          ENDDO ! nat
+        END IF 
+      ENDDO
       
 
   END SUBROUTINE one_center_int
