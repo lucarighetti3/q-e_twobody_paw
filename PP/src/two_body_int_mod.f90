@@ -43,7 +43,7 @@ CONTAINS
       USE paw_exx,            ONLY : PAW_init_fock_kernel, ke, PAW_rho_lm_ij
       !USE paw_onecenter,      ONLY: PAW_h_potential
       USE noncollin_module,     ONLY : nspin_mag
-      USE control_kcw,            ONLY : nqstot
+      USE control_kcw,            ONLY : nqstot, read_unitary_matrix
 
       
       IMPLICIT NONE
@@ -107,12 +107,18 @@ CONTAINS
                       ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                       DO is= 1, nspin_mag
                         !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
-                        one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
+                        IF (read_unitary_matrix) THEN 
+                          one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
                                                 * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
                                                 * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
                                       !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
                                       !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
+                        ELSE 
+                          one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
+                                      * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
+                                      * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1 
                         !
+                        END IF
                       ENDDO
                     ENDDO !lh
                   ENDDO !mh
@@ -205,7 +211,7 @@ CONTAINS
       !!! PROBABLY THIS IS TOO MUCH TIME INSIDE THE LOOP (ALLOCATE AND DEALLOCATE)  
       ! 
       ALLOCATE(rhog_ia_wann(ngm,nrho))
-      ALLOCATE (rhog(ngm,nrho))
+      !ALLOCATE (rhog(ngm,nrho))
       ALLOCATE(rhog_bj_wann(ngm,nrho))
       ALLOCATE(delta_vg(ngm,nspin_mag))
       ALLOCATE(delta_vg_(ngm,nspin_mag))
@@ -218,7 +224,7 @@ CONTAINS
       rhog_bj_wann(:,:) = ZERO
       delta_vg_(:,:)  = ZERO
       vh_rhog(:)      = ZERO
-      rhog (:,:) = ZERO
+      !rhog (:,:) = ZERO
 
       IF (nrho==4) THEN
         CALL errore('output_coulomb', 'non-collinear not implemented &
@@ -239,7 +245,6 @@ CONTAINS
       !CALL rho_r2g (dfftp, rhor(:,1), rhog)
       
       ! TO DEBUG
-      ! WRITE(stdout,*) ' i a', i_wann, a_wann 
       ! WRITE(stdout, *) 'rho_r i a ', SUM(REAL(rhor(:,ip)))
       ! WRITE(stdout, *) 'rhog_ia', SUM(REAL(rhog_ia_wann(:,1)))
       !WRITE(stdout, *) 'rhog_', SUM(REAL(rhog(:,1)))
@@ -367,7 +372,7 @@ CONTAINS
     USE buffers,              ONLY : get_buffer
     USE wvfct,                ONLY : npwx, nbnd !, wg
     USE noncollin_module,     ONLY : npol,nspin_mag
-    USE control_kcw,          ONLY : map_ikq, shift_1bz, nrho
+    USE control_kcw,          ONLY : map_ikq, shift_1bz, nrho, read_unitary_matrix
     USE cell_base,            ONLY : at
     USE paw_variables,        ONLY : okpaw
     USE uspp,                 ONLY : okvan
@@ -437,6 +442,8 @@ CONTAINS
       IF ( lsda .AND. current_spin /= spin_component) CYCLE
       !
       !
+      !write spin component to stdout
+      WRITE(stdout,'(  5X, "INFO: spin component = ", i3)') spin_component 
       global_ik = global_kpoint_index (nkstot,ik)
       global_ik = global_ik - (spin_component -1)*nkstot_eff
       lrwfc = num_wann*npwx*npol
@@ -505,10 +512,14 @@ CONTAINS
         !
         ENDDO ! mband
       ENDDO ! nbands
-      num_wann = num_bands    
-      CALL rotate_rho_ks (ik, ikq)
-      !Rotate the KS density in r-space to the Wannier Gauge  
-      ! 
+      num_wann = num_bands  
+      IF (read_unitary_matrix) THEN  
+        CALL rotate_rho_ks (ik, ikq)
+        !Rotate the KS density in r-space to the Wannier Gauge  
+      ELSE
+        rhowann(:, :, :, 1) = rhowann(:, :, :, 1) + rho_ks(:, :, :, 1)/nkstot_eff
+        ! ... Sum up the results over k point in the same pool
+      END IF
     ENDDO ! kpoints
     !
     CALL mp_sum( rhowann, inter_pool_comm )

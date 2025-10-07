@@ -361,11 +361,13 @@ USE command_line_options, ONLY : nband_, ntg_
       num_wann_occ = nint (nelup) ! Assuming insulating
       IF (spin_component == 2) num_wann_occ = nint (neldw) ! Assuming insulating
     END IF
-    ALLOCATE ( unimatrx( num_bands, num_bands, nkstot_eff) )
-    ALLOCATE (unimatrx_opt(num_bands,num_bands,nkstot_eff))
-    !
-    unimatrx = CMPLX(1.D0, 0.D0, kind=DP)
-    unimatrx_opt = CMPLX(1.D0, 0.D0, kind=DP)
+    
+    ! nkstot_eff = nkstot/nspin
+    ! ALLOCATE ( unimatrx( num_bands, num_bands, nkstot_eff) )
+    ! ALLOCATE (unimatrx_opt(num_bands,num_bands,nkstot_eff))
+    ! !
+    ! unimatrx = CMPLX(1.D0, 0.D0, kind=DP)
+    ! unimatrx_opt = CMPLX(1.D0, 0.D0, kind=DP)
     !
   ENDIF
 
