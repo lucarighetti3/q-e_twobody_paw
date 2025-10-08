@@ -143,7 +143,7 @@ SUBROUTINE setup_two_body(num_bands)
   USE mp_pools,           ONLY : npool
   USE mp,                 ONLY : mp_bcast
   USE control_lr,         ONLY : lrpa
-  USE input_parameters,   ONLY :assume_isolated
+  USE input_parameters,   ONLY : assume_isolated
   USE units_lr,           ONLY : iuwfc
   USE control_kcw         
   USE control_flags,      ONLY : io_level
@@ -168,7 +168,7 @@ SUBROUTINE setup_two_body(num_bands)
 
 
   ! define namelist, which contains the input from file
-  NAMELIST / two_body_int / outdir, prefix, num_bands, read_unitary_matrix, &
+  NAMELIST / two_body_int / outdir, prefix, num_bands, read_unitary_matrix, kcw_at_ks, &
                             kcw_iverbosity,l_vcut, assume_isolated, spin_component, & 
                             mp1, mp2, mp3, lrpa, io_sp, io_real_space, irr_bz, use_wct, get_coulomb
 
@@ -179,6 +179,7 @@ SUBROUTINE setup_two_body(num_bands)
   !! outdir          : directory where input, output, temporary files reside 
   !! prefix          : the prefix of files produced by pwscf
   !! read_unitary_matrix  : if true the unitary matrix relating KS to localized orbital is read
+  !! kcw_at_ks       : if true compute screening parameter for KS orbitals
   !! kcw_iverbosity  : level of verbosity. Form 0 (only relevant infos) to 2 (almost everything) 
   !! l_vcut          : IF true the Gygi-Baldereschi scheme is used to deal with the q->0 divergence in the Coulomb integrals
   !! assume_isolated : scheme to deal with the long rage of Coulomnb for isolated systems (as in PWscf)
@@ -208,6 +209,7 @@ SUBROUTINE setup_two_body(num_bands)
   lrpa                =.FALSE.
   homo_only           =.FALSE.
   read_unitary_matrix =.FALSE.
+  kcw_at_ks           =.FALSE.
   kcw_iverbosity       = 1
   spin_component      = 1
   mp1                 = -1
@@ -254,6 +256,7 @@ SUBROUTINE setup_two_body(num_bands)
   CALL mp_bcast( outdir,ionode_id, intra_image_comm )
   CALL mp_bcast( num_bands,ionode_id, intra_image_comm )
   CALL mp_bcast( read_unitary_matrix, ionode_id, intra_image_comm )
+  CALL mp_bcast( kcw_at_ks, ionode_id, intra_image_comm )
   CALL mp_bcast( kcw_iverbosity, ionode_id, intra_image_comm )
   CALL mp_bcast( l_vcut, ionode_id, intra_image_comm )
   CALL mp_bcast( assume_isolated, ionode_id, intra_image_comm )
