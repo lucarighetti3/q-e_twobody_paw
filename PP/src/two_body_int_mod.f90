@@ -64,6 +64,7 @@ CONTAINS
       !indexes of the AE wave functions
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
       REAL(DP) :: weight_q
+      COMPLEX(DP) :: temp_sum
 
       ! ! compute the integral of the all-electron wfns = K_ijlk : Eq. 33 Ref. 1 
       ! CALL PAW_init_fock_kernel() 
@@ -71,10 +72,8 @@ CONTAINS
       num_wann = num_bands
       one_center_integral = ZERO
       weight_q = 1.D0/nqstot
-
-      !Rotate with U_mat (Wannier functions): U^*_in * becpsi(k,n) * becpsi(k+q,m) U_am
       
-      ! Precompute rho_ik and rho_lj
+      ! Option to speedup :Precompute rho_ik and rho_lj
       ! allocate(rho_ik(nh(np),nh(np)), rho_lj(nh(np),nh(np)))
       ! do lh=1,nh(np)
       !   do mh=1,nh(np)
@@ -86,6 +85,7 @@ CONTAINS
       !     rho_lj(ch,dh) = rho_bec(j_wann,b_wann,lmcd0+ch,lmcd0+dh)
       !   enddo
       ! enddo
+
 
       DO np = 1, ntyp
       ! loop over the atomic types
@@ -104,6 +104,7 @@ CONTAINS
                     m_kb = lmcd0 + mh
                     DO lh = 1, nh(np)
                       l_kb = lmcd0 + lh
+                
                       ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                       DO is= 1, nspin_mag
                         !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
@@ -120,6 +121,44 @@ CONTAINS
                         !
                         END IF
                       ENDDO
+        ! ! Accumulate the double sum over (lh,mh) first into a scalar, then update spins
+        !           IF (read_unitary_matrix) THEN
+        !             ! Using rotated PAW charge products from rho_bec
+        !             ! temp_sum = sum_{lh,mh} ke(lh,mh,ch,dh) * rho_ik(lh,mh)
+        !             ! rho_ik(lh,mh) = rho_bec(i_wann, a_wann, lmcd0+lh, lmcd0+mh)
+        !             ! rho_lj(ch,dh) = rho_bec(j_wann, b_wann, c_kb, d_kb)
+        !             ! Note: keep first index innermost for contiguous access
+        !             ! and avoid per-iteration branching inside the tight loop
+        !             temp_sum = ZERO
+        !             DO mh = 1, nh(np)
+        !               m_kb = lmcd0 + mh
+        !               DO lh = 1, nh(np)
+        !                 l_kb = lmcd0 + lh
+        !                 temp_sum = temp_sum + ke(np)%k(lh, mh, ch, dh) * &
+        !                            rho_bec(i_wann, a_wann, l_kb, m_kb)
+        !               ENDDO
+        !             ENDDO
+        !             temp_sum = 0.5_dp * weight_q * temp_sum * rho_bec(j_wann, b_wann, c_kb, d_kb)
+        !             DO is = 1, nspin_mag
+        !               one_center_integral(is) = one_center_integral(is) + temp_sum
+        !             ENDDO
+        !           ELSE
+        !             ! Without rotation, only <beta|phi> and <beta|psi>
+        !             temp_sum = ZERO
+        !             DO mh = 1, nh(np)
+        !               m_kb = lmcd0 + mh
+        !               DO lh = 1, nh(np)
+        !                 l_kb = lmcd0 + lh
+        !                 temp_sum = temp_sum + ke(np)%k(lh, mh, ch, dh) * &
+        !                            CONJG(becphi%k(l_kb, i_wann)) * becpsi%k(m_kb, a_wann)
+        !               ENDDO
+        !             ENDDO
+        !             temp_sum = 0.5_dp * weight_q * temp_sum * &
+        !                        CONJG(becphi%k(c_kb, j_wann)) * becpsi%k(d_kb, b_wann)
+        !             DO is = 1, nspin_mag
+        !               one_center_integral(is) = one_center_integral(is) + temp_sum
+        !             ENDDO
+        !           END IF
                     ENDDO !lh
                   ENDDO !mh
                 ENDDO !ch
@@ -128,7 +167,7 @@ CONTAINS
             END IF
           ENDDO ! nat
         END IF 
-      ENDDO
+      ENDDO ! np
       
 
   END SUBROUTINE one_center_int
@@ -180,21 +219,23 @@ CONTAINS
       ! ... auxiliary vectors
       !quantities needed for computing bare_pot for (rho_bj)*
       !
-      COMPLEX(DP), ALLOCATABLE     :: rhog_ia_wann(:,:), rhog_bj_wann(:,:)
+      !probably no need to use SAVE for these allocatable arrays
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_ia_wann(:,:), rhog_bj_wann(:,:)
       ! ... periodic part of wannier density in G-space
-      COMPLEX(DP), ALLOCATABLE     :: delta_vg(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space
-      COMPLEX(DP), ALLOCATABLE     :: delta_vg_(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg_(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE     :: vh_rhog(:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: vh_rhog(:)
       ! ... Hartree perturbing potential [f_h(r,r') x wann(r')] in G-space
-      COMPLEX(DP), ALLOCATABLE     :: delta_vr(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space
-      COMPLEX(DP), ALLOCATABLE     :: delta_vr_(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr_(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE     :: rhog(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog(:,:)
       ! ... periodic part of wannier density in r-space
-      COMPLEX(DP), ALLOCATABLE        :: rhor(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhor(:,:)
+      LOGICAL, SAVE :: pw_buffers_allocated = .FALSE.
       INTEGER                      :: is
       !INTEGER                      :: spin_index
 !
@@ -207,23 +248,27 @@ CONTAINS
       !set num_wann equal to the specified number of bands
       num_wann = num_bands
 
-      !  ... Allocate relevant quantities ...
+      !  ... Allocate relevant quantities only once and reuse ...
       !!! PROBABLY THIS IS TOO MUCH TIME INSIDE THE LOOP (ALLOCATE AND DEALLOCATE)  
-      ! 
-      ALLOCATE(rhog_ia_wann(ngm,nrho))
-      !ALLOCATE (rhog(ngm,nrho))
-      ALLOCATE(rhog_bj_wann(ngm,nrho))
-      ALLOCATE(delta_vg(ngm,nspin_mag))
-      ALLOCATE(delta_vg_(ngm,nspin_mag))
-      ALLOCATE(vh_rhog(ngm))
-      ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
-      ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
-      ALLOCATE(rhor(dfftp%nnr,nrho))
+      !
+      IF (.NOT. pw_buffers_allocated) THEN
+        IF (.NOT. ALLOCATED(rhog_ia_wann)) ALLOCATE(rhog_ia_wann(ngm,nrho))
+        IF (.NOT. ALLOCATED(rhog_bj_wann)) ALLOCATE(rhog_bj_wann(ngm,nrho))
+        IF (.NOT. ALLOCATED(delta_vg))     ALLOCATE(delta_vg(ngm,nspin_mag))
+        IF (.NOT. ALLOCATED(delta_vg_))    ALLOCATE(delta_vg_(ngm,nspin_mag))
+        IF (.NOT. ALLOCATED(vh_rhog))      ALLOCATE(vh_rhog(ngm))
+        IF (.NOT. ALLOCATED(delta_vr))     ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
+        IF (.NOT. ALLOCATED(delta_vr_))    ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
+        IF (.NOT. ALLOCATED(rhor))         ALLOCATE(rhor(dfftp%nnr,nrho))
+        pw_buffers_allocated = .TRUE.
+      END IF
 
       delta_vg(:,:) = ZERO
       rhog_bj_wann(:,:) = ZERO
       delta_vg_(:,:)  = ZERO
       vh_rhog(:)      = ZERO
+      delta_vr(:,:)  = ZERO
+      delta_vr_(:,:) = ZERO
       !rhog (:,:) = ZERO
 
       IF (nrho==4) THEN
@@ -267,17 +312,8 @@ CONTAINS
 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
       DO is = 1, nspin_mag !one for spin component, other for non spin component
-        pw_integral(is) = weight_q * omega * SUM( CONJG(delta_vg (:,is)) * rhog_ia_wann(:,ip))  
+        pw_integral(is) = weight_q * omega * DOT_PRODUCT( CONJG(delta_vg (:,is)), rhog_ia_wann(:,ip))  
       ENDDO
-
-      DEALLOCATE(rhog_bj_wann)
-      DEALLOCATE(rhog_ia_wann)
-      DEALLOCATE(delta_vg)
-      DEALLOCATE(delta_vg_)
-      DEALLOCATE(vh_rhog)
-      DEALLOCATE(delta_vr)
-      DEALLOCATE(delta_vr_)
-      DEALLOCATE(rhor)
 
   END SUBROUTINE pw_int
 
@@ -556,12 +592,17 @@ CONTAINS
     INTEGER :: n_orb, ik_eff, ikq_eff
     INTEGER :: lrwfc, global_ik
     INTEGER :: dim_ks
+    INTEGER :: ir
+
     INTEGER, EXTERNAL :: global_kpoint_index
     INTEGER :: nband, mband 
     INTEGER :: iband, jband
     LOGICAL :: uni_opt
     COMPLEX(DP) :: rho_aux(dfftp%nnr)
     COMPLEX(DP) :: u_aux
+    ! Persistent work arrays to avoid per-call allocate/deallocate
+    COMPLEX(DP), ALLOCATABLE, SAVE :: w_temp1(:,:), w_temp2(:,:)
+    INTEGER, SAVE :: w_dim_ks = 0, w_num_wann = 0
 
     uni_opt = .TRUE.
 
@@ -574,58 +615,66 @@ CONTAINS
     
     ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
     rhowann_opt = ZERO
+    ! Ensure work buffers sized appropriately
+    IF (w_dim_ks /= dim_ks .OR. w_num_wann /= num_wann) THEN
+      IF (ALLOCATED(w_temp1)) DEALLOCATE(w_temp1)
+      IF (ALLOCATED(w_temp2)) DEALLOCATE(w_temp2)
+      ALLOCATE(w_temp1(dim_ks, num_wann))
+      ALLOCATE(w_temp2(num_wann, num_wann))
+      w_dim_ks = dim_ks
+      w_num_wann = num_wann
+    END IF
 
-    ! Disentangle matrix is identity if there is no disentangle
-    DO nband = 1, dim_ks
-      DO mband = 1, dim_ks
-        rho_aux(:) = rho_ks(:, mband, nband, 1)/nkstot_eff
-        DO jband = 1, num_wann
-          u_aux = unimatrx_opt(nband, jband, ikq)
-          DO iband = 1, num_wann
-            !! Could change the loop order (nband and mband not efficient for unimatrx indexing)
-            ! DO ir = 1, dfftp%nnr
-                  ! temp = matmul(rho_ks(ir, :, :, 1), unimatrx_opt(:, :, ikq))  ! dim_ks × num_wann
-                  ! rhowann_opt(ir, :, :, 1) = matmul(conjg(transpose(unimatrx_opt(:, :, ik))), temp)  ! num_wann × num_wann
-            !     rhowann_opt(ir, :, :, 1) = matmul(conjg(transpose(unimatrx_opt(:,:,ik))), &
-            !                               matmul(rho_ks(ir,:,:,1), unimatrx_opt(:,:,ikq)))
-            ! ENDDO
-            rhowann_opt(:, iband, jband, 1) = rhowann_opt(:, iband, jband, 1) + conjg(unimatrx_opt(mband, iband, ik)) &
-                                            * rho_aux(:) * u_aux 
+    ! Use band-space matrix multiplications per real-space point to accelerate
+    ! rhowann_opt(ir,:,:) += U_opt(ik)^\dagger * (rho_ks(ir,:,:) / nkstot_eff) * U_opt(ikq)
+    DO ir = 1, dfftp%nnr
+      w_temp1(:,:) = MATMUL(rho_ks(ir,1:dim_ks,1:dim_ks,1)/nkstot_eff, unimatrx_opt(1:dim_ks,1:num_wann,ikq))
+      w_temp2(:,:) = MATMUL(CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks,1:num_wann,ik))), w_temp1(:,:))
+      rhowann_opt(ir,1:num_wann,1:num_wann,1) = rhowann_opt(ir,1:num_wann,1:num_wann,1) + w_temp2(:,:)
+    ENDDO
 
-            IF (okpaw) THEN
-              ! If PAW is used, we need to rotate the becpsi and becphi
-              ! to compute rho_q,ij^lm = <psi_i,k|beta_l><beta_m|psi_j,k+q> in the Wannier Gauge
-              CALL rotate_rho_bec (mband, nband, iband, jband, ik, ikq, uni_opt)
-            ENDIF
+    ! Preserve PAW rotation of becpsi and becphi in Wannier gauge
+    IF (okpaw) THEN
+      DO nband = 1, dim_ks
+        DO mband = 1, dim_ks
+          ! rho_aux(:) = rho_ks(:, mband, nband, 1)/nkstot_eff
+          DO jband = 1, num_wann
+            ! u_aux = unimatrx_opt(nband, jband, ikq)
+            DO iband = 1, num_wann
+                ! rhowann_opt(:, iband, jband, 1) = rhowann_opt(:, iband, jband, 1) + conjg(unimatrx_opt(mband, iband, ik)) &
+                ! * rho_aux(:) * u_aux 
 
-          ENDDO !mband
-        ENDDO !nband
+                ! IF (okpaw) THEN
+                ! ! If PAW is used, we need to rotate the becpsi and becphi
+                ! ! to compute rho_q,ij^lm = <psi_i,k|beta_l><beta_m|psi_j,k+q> in the Wannier Gauge
+                !   uni_opt = .FALSE.
+                  CALL rotate_rho_bec (mband, nband, iband, jband, ik, ikq, uni_opt)
+                ! ENDIF
+            ENDDO
+          ENDDO
+        ENDDO
       ENDDO
-    ENDDO
+    ENDIF
     
-    ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
-    DO nband = 1, num_wann
-      DO mband = 1, num_wann
-        rho_aux(:) =  rhowann_opt(:, mband, nband, 1)
-        DO jband = 1, num_wann
-          u_aux = unimatrx(nband, jband, ikq)
-          DO iband = 1, num_wann
-            !! Rotate the KS density in r-space to the Wannier Gauge
-            !! rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_ks_nm * U_mj
-            !! where U is the unitary matrix read in read_wannier.f90
-            !! Could change the loop order (nband and mband not efficient for unimatrx indexing)
-            rhowann(:, iband, jband, 1) = rhowann(:, iband, jband, 1) + conjg(unimatrx(mband, iband, ik)) &
-                                          * rho_aux(:) * u_aux
-            IF (okpaw) THEN
-              ! If PAW is used, we need to rotate the becpsi and becphi
-              ! to compute rho_q,ij^lm = <psi_i,k|beta_l><beta_m|psi_j,k+q> in the Wannier Gauge
-              uni_opt = .FALSE.
-              CALL rotate_rho_bec (nband, mband, iband, jband, ik, ikq, uni_opt)
-            ENDIF
-          ENDDO !mband
-        ENDDO !nband
-      ENDDO 
+    ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_wann_opt_nm * U_mj
+    DO ir = 1, dfftp%nnr
+      w_temp1(1:num_wann,1:num_wann) = MATMUL(rhowann_opt(ir,1:num_wann,1:num_wann,1), unimatrx(1:num_wann,1:num_wann,ikq))
+      w_temp2(1:num_wann,1:num_wann) = MATMUL(CONJG(TRANSPOSE(unimatrx(1:num_wann,1:num_wann,ik))), w_temp1(1:num_wann,1:num_wann))
+      rhowann(ir,1:num_wann,1:num_wann,1) = rhowann(ir,1:num_wann,1:num_wann,1) + w_temp2(1:num_wann,1:num_wann)
     ENDDO
+
+    IF (okpaw) THEN
+      uni_opt = .FALSE.
+      DO nband = 1, num_wann
+        DO mband = 1, num_wann
+          DO jband = 1, num_wann
+            DO iband = 1, num_wann
+              CALL rotate_rho_bec (nband, mband, iband, jband, ik, ikq, uni_opt)
+            ENDDO
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDIF
 
   END SUBROUTINE rotate_rho_ks
 
@@ -873,7 +922,7 @@ CONTAINS
         DO j_bnd=1, num_bands
           DO i_bnd=1, num_bands
             DO is = 1, nspin_mag !one for spin component, other for non spin component
-              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') j_bnd, i_bnd, b_bnd, a_bnd, &
+              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
               real(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)), aimag(Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)) 
             END DO!is
           END DO!iwann
@@ -893,7 +942,7 @@ CONTAINS
         DO j_bnd=1, num_bands
           DO i_bnd=1, num_bands
             DO is = 1, nspin_mag !one for spin component, other for non spin component
-              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') j_bnd, i_bnd, b_bnd, a_bnd, &
+              WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
               real(total_integral(is, i_bnd, j_bnd, a_bnd, b_bnd)), &
               aimag(total_integral(is, i_bnd, j_bnd, a_bnd, b_bnd)) 
             END DO!is
@@ -914,15 +963,20 @@ CONTAINS
     USE wvfct,               ONLY : nbnd
     USE fft_base,             ONLY : dfftp
     USE realus,               ONLY : tabp, qpointlist
+    USE control_kcw,          ONLY : read_unitary_matrix
+
 
     IMPLICIT NONE
 
     INTEGER, INTENT(IN) :: num_bands
 
-    ALLOCATE(rho_bec(num_bands, num_bands, nkb, nkb))
-    rho_bec = CMPLX(0.D0, 0.D0, kind=DP)
-    ALLOCATE(rho_bec_opt(num_bands, num_bands, nkb, nkb))
-    rho_bec_opt = CMPLX(0.D0, 0.D0, kind=DP)
+
+    IF (read_unitary_matrix) THEN
+      ALLOCATE(rho_bec(num_bands, num_bands, nkb, nkb))
+      rho_bec = CMPLX(0.D0, 0.D0, kind=DP)
+      ALLOCATE(rho_bec_opt(num_bands, num_bands, nkb, nkb))
+      rho_bec_opt = CMPLX(0.D0, 0.D0, kind=DP)
+    END IF
     WRITE(stdout, '(5x,A,I4)') 'Using PAW or USSP: Allocating becpsi for nkb=', nkb
     CALL allocate_bec_type(nkb, nbnd, becpsi)
     CALL allocate_bec_type(nkb, nbnd, becphi)   

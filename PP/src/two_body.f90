@@ -14,7 +14,7 @@ PROGRAM two_body
   USE io_global,          ONLY : stdout, ionode, ionode_id
   USE becmod,             ONLY : allocate_bec_type, deallocate_bec_type, bec_type
   USE control_kcw,        ONLY : num_wann, nkstot_eff, nrho, evc0, occ_mat, isq, x_q, iuwfc_wann, &
-                                  iuwfc_wann_allk, nqstot
+                                  iuwfc_wann_allk, nqstot, read_unitary_matrix
   USE units_lr,           ONLY : iuwfc
   USE uspp,               ONLY : okvan,nkb
   USE wvfct,              ONLY : nbnd, wg, npwx
@@ -43,7 +43,7 @@ PROGRAM two_body
   INTEGER, ALLOCATABLE :: band_indexes(:)
   INTEGER :: iq, nqs, num_bands,i
   
-  COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:,:), Vintegral(:,:,:,:,:)
+  INTEGER :: iun_vpw, iun_vtot
   
   setup_pw = .FALSE.
   ! initialise environment
@@ -65,9 +65,11 @@ PROGRAM two_body
   nrho = 1
   ALLOCATE(rhowann(dfftp%nnr, num_bands, num_bands, nrho))
   rhowann = CMPLX(0.D0, 0.D0, kind=DP)
-  !allocate somewhere else maybe ??
-  ALLOCATE(rhowann_opt(dfftp%nnr, num_bands, num_bands, nrho))
-  rhowann_opt = CMPLX(0.D0, 0.D0, kind=DP)
+  !allocate the rotated density only if needed
+  IF (read_unitary_matrix) THEN
+    ALLOCATE(rhowann_opt(dfftp%nnr, num_bands, num_bands, nrho))
+    rhowann_opt = CMPLX(0.D0, 0.D0, kind=DP)
+  END IF
   ALLOCATE(rho_ks(dfftp%nnr, nbnd, nbnd, nrho))
   
 
@@ -82,10 +84,13 @@ PROGRAM two_body
     CALL PAW_init_fock_kernel() 
   ENDIF 
 
-  ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
-  ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
-  total_integral = CMPLX(0.D0, 0.D0, kind=DP)
-  Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
+  ! open streaming output files (only the master will write)
+  iun_vpw = 237
+  iun_vtot = 238
+  IF (ionode) THEN
+    OPEN (iun_vpw, file = 'Vcoulomb.txt')
+    OPEN (iun_vtot, file = 'Vcoulomb_PAW.txt')
+  END IF
 
   nqstot = nkstot_eff
   nqs = nqstot
@@ -104,6 +109,7 @@ PROGRAM two_body
     CALL kcw_allocate_q ( ) 
     
     CALL build_rhowann(iq, num_bands)
+    IF (ALLOCATED(rho_ks)) DEALLOCATE(rho_ks)
     !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
 
      WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
@@ -134,31 +140,41 @@ PROGRAM two_body
 
             !WRITE (stdout, '(5x,A, 2ES24.16)') 'pw_integral=', pw_integral(1)
 
-            ! compute the total integral of the two-body system by adding the one center and the plane wave integral
-            Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
-            total_integral (:,i_bnd, j_bnd, a_bnd, b_bnd) = total_integral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:) &
-                                                            + one_center_integral(:)
+            ! reduce across pools and stream results to disk to avoid nb^4 memory
+            CALL mp_sum(pw_integral, intra_bgrp_comm)
+            IF (okpaw) CALL mp_sum(one_center_integral, intra_bgrp_comm)
+            IF (ionode) THEN
+              WRITE(iun_vpw, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
+                   REAL(pw_integral(1)), AIMAG(pw_integral(1))
+              IF (okpaw) THEN
+                WRITE(iun_vtot, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
+                     REAL(pw_integral(1)+one_center_integral(1)), AIMAG(pw_integral(1)+one_center_integral(1))
+              ELSE
+                WRITE(iun_vtot, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
+                     REAL(pw_integral(1)), AIMAG(pw_integral(1))
+              END IF
+            END IF
           END DO
         END DO
       END DO
     END DO
     CALL kcw_deallocate_q ()
   END DO
-      
-  !sum over different k-points pools
-  CALL mp_sum (Vintegral, intra_bgrp_comm)
-  CALL mp_sum (total_integral, intra_bgrp_comm)
+
+  IF (ionode) THEN
+    CLOSE(iun_vpw)
+    CLOSE(iun_vtot)
+  END IF
 
   ! deallocate all
   CALL deallocate_bec_type(becpsi)
   CALL deallocate_bec_type(becphi)
   DEALLOCATE(rhowann)
   !DEALLOCATE(rho_bec)
-  DEALLOCATE(rhowann_opt)
+  IF (ALLOCATED(rhowann_opt)) DEALLOCATE(rhowann_opt)
   !DEALLOCATE(rho_bec_opt)
 
-  !print the result
-  CALL write_coulomb(Vintegral, total_integral, num_bands)
+  ! results have been streamed during computation; nothing else to print
 
   !close all the opened buffers 
   WRITE(stdout,'(/,5X, "INFO: Closing buffers")')
@@ -168,7 +184,7 @@ PROGRAM two_body
   CALL close_buffer  (iuwfc_wann,'delete')
 
 
-  DEALLOCATE(total_integral)
+  ! no nb^4 arrays allocated
 
   CALL environment_end ( 'TWO_BODY_INT' )
   !
@@ -197,6 +213,7 @@ SUBROUTINE setup_two_body(num_bands)
   USE mp_exx,             ONLY : mp_start_exx
   USE control_kcw         
   USE control_flags,      ONLY : io_level
+  USE martyna_tuckerman,  ONLY : do_comp_mt
   USE buffers,            ONLY : open_buffer, close_buffer
   USE klist,              ONLY : nelec, nelup, neldw, nkstot, xk
   USE lsda_mod,           ONLY : nspin, isk, lsda
@@ -214,7 +231,7 @@ USE command_line_options, ONLY : nband_, ntg_
   INTEGER   :: lrwfc, iun_qlist
   INTEGER   :: nqs
   LOGICAL   :: exst, exst_mem
-  
+  LOGICAL             :: do_comp_mt_kcw
 
 
   ! define namelist, which contains the input from file
@@ -341,6 +358,25 @@ USE command_line_options, ONLY : nband_, ntg_
   !
   if (kcw_iverbosity .gt. 1) &
         WRITE(stdout,'(/,5X, "INFO: Buffer for KS wfcs, OPENED")')
+  
+  IF (trim( assume_isolated ) == 'mt' .OR. trim( assume_isolated ) == 'm-t' .OR. trim(assume_isolated) == 'martyna-tuckerman' ) THEN 
+    do_comp_mt_kcw =.true. 
+  ELSE IF ( trim(assume_isolated) == 'none' ) THEN
+    do_comp_mt_kcw = .false.
+  ELSE 
+    CALL errore('kcw_readin', ' "assume isolated" not recognized', 1)
+  ENDIF
+
+  IF (do_comp_mt .neqv. do_comp_mt_kcw) THEN 
+     WRITE(stdout, '(/, 5X, "WARNING: assume_isolated from input differs from value read from file")')
+     WRITE(stdout, '(   5X, "WARNING: Going to overwrite value from file")') 
+     do_comp_mt = do_comp_mt_kcw
+  ENDIF
+
+  IF (l_vcut .AND. do_comp_mt ) THEN
+     CALL infomsg('kcw_readin','WARNING: "l_vcut" set to FALSE since do_comp_mt=.TRUE.')
+     l_vcut = .false.
+  ENDIF
   
   ! Read the wannier unitary rotation matrix
   IF (read_unitary_matrix) THEN 
