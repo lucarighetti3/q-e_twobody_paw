@@ -95,6 +95,7 @@ CONTAINS
               lmcd0 = ofsbeta(ia)
               ! The first beta function (index in the solid) for each atom
               ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
+              !!$omp parallel do collapse(5) private(d_kb, c_kb, m_kb, l_kb) reduction(+:one_center_integral)
               DO dh = 1, nh(np)
                 d_kb = lmcd0 + dh
                 DO ch = 1, nh(np)
@@ -123,6 +124,7 @@ CONTAINS
                   ENDDO !mh
                 ENDDO !ch
               ENDDO !dh
+              !!$omp end parallel do
               !
             END IF
           ENDDO ! nat
@@ -179,22 +181,21 @@ CONTAINS
       ! ... auxiliary vectors
       !quantities needed for computing bare_pot for (rho_bj)*
       !
-      !probably no need to use SAVE for these allocatable arrays
-      COMPLEX(DP), ALLOCATABLE :: rhog_ia_wann(:,:), rhog_bj_wann(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_ia_wann(:,:), rhog_bj_wann(:,:)
       ! ... periodic part of wannier density in G-space
-      COMPLEX(DP), ALLOCATABLE :: delta_vg(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space
-      COMPLEX(DP), ALLOCATABLE :: delta_vg_(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg_(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE :: vh_rhog(:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: vh_rhog(:)
       ! ... Hartree perturbing potential [f_h(r,r') x wann(r')] in G-space
-      COMPLEX(DP), ALLOCATABLE :: delta_vr(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space
-      COMPLEX(DP), ALLOCATABLE :: delta_vr_(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr_(:,:)
       ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE :: rhog(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog(:,:)
       ! ... periodic part of wannier density in r-space
-      COMPLEX(DP), ALLOCATABLE :: rhor(:,:)
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhor(:,:)
       LOGICAL, SAVE :: pw_buffers_allocated = .FALSE.
       INTEGER                      :: is
       !INTEGER                      :: spin_index
@@ -209,28 +210,19 @@ CONTAINS
       num_wann = num_bands
 
       !  ... Allocate relevant quantities only once and reuse ...
-      !!! PROBABLY THIS IS TOO MUCH TIME INSIDE THE LOOP (ALLOCATE AND DEALLOCATE)  
       !
-      ! IF (.NOT. pw_buffers_allocated) THEN
-      !   IF (.NOT. ALLOCATED(rhog_ia_wann)) ALLOCATE(rhog_ia_wann(ngm,nrho))
-      !   IF (.NOT. ALLOCATED(rhog_bj_wann)) ALLOCATE(rhog_bj_wann(ngm,nrho))
-      !   IF (.NOT. ALLOCATED(delta_vg))     ALLOCATE(delta_vg(ngm,nspin_mag))
-      !   IF (.NOT. ALLOCATED(delta_vg_))    ALLOCATE(delta_vg_(ngm,nspin_mag))
-      !   IF (.NOT. ALLOCATED(vh_rhog))      ALLOCATE(vh_rhog(ngm))
-      !   IF (.NOT. ALLOCATED(delta_vr))     ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
-      !   IF (.NOT. ALLOCATED(delta_vr_))    ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
-      !   IF (.NOT. ALLOCATED(rhor))         ALLOCATE(rhor(dfftp%nnr,nrho))
-      !   pw_buffers_allocated = .TRUE.
-      ! END IF
+      IF (.NOT. pw_buffers_allocated) THEN
+        IF (.NOT. ALLOCATED(rhog_ia_wann)) ALLOCATE(rhog_ia_wann(ngm,nrho))
+        IF (.NOT. ALLOCATED(rhog_bj_wann)) ALLOCATE(rhog_bj_wann(ngm,nrho))
+        IF (.NOT. ALLOCATED(delta_vg))     ALLOCATE(delta_vg(ngm,nspin_mag))
+        IF (.NOT. ALLOCATED(delta_vg_))    ALLOCATE(delta_vg_(ngm,nspin_mag))
+        IF (.NOT. ALLOCATED(vh_rhog))      ALLOCATE(vh_rhog(ngm))
+        IF (.NOT. ALLOCATED(delta_vr))     ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
+        IF (.NOT. ALLOCATED(delta_vr_))    ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
+        IF (.NOT. ALLOCATED(rhor))         ALLOCATE(rhor(dfftp%nnr,nrho))
+        pw_buffers_allocated = .TRUE.
+      END IF
 
-      ALLOCATE(rhog_ia_wann(ngm,nrho))
-      ALLOCATE(rhog_bj_wann(ngm,nrho))
-      ALLOCATE(delta_vg(ngm,nspin_mag))
-      ALLOCATE(delta_vg_(ngm,nspin_mag))
-      ALLOCATE(vh_rhog(ngm))
-      ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
-      ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
-      ALLOCATE(rhor(dfftp%nnr,nrho))
 
       delta_vg(:,:) = ZERO
       rhog_bj_wann(:,:) = ZERO
@@ -281,17 +273,9 @@ CONTAINS
 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
       DO is = 1, nspin_mag !one for spin component, other for non spin component
-        pw_integral(is) = weight_q * omega * DOT_PRODUCT( CONJG(delta_vg (:,is)), rhog_ia_wann(:,ip))  
+        pw_integral(is) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:,ip))  
       ENDDO
 
-      DEALLOCATE(rhog_bj_wann)
-      DEALLOCATE(rhog_ia_wann)
-      DEALLOCATE(delta_vg)
-      DEALLOCATE(delta_vg_)
-      DEALLOCATE(vh_rhog)
-      DEALLOCATE(delta_vr)
-      DEALLOCATE(delta_vr_)
-      DEALLOCATE(rhor)
 
   END SUBROUTINE pw_int
 
