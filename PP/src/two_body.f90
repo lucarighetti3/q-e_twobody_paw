@@ -43,7 +43,7 @@ PROGRAM two_body
   INTEGER, ALLOCATABLE :: band_indexes(:)
   INTEGER :: iq, nqs, num_bands,i
   
-  INTEGER :: iun_vpw, iun_vtot
+  COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:,:), Vintegral(:,:,:,:,:)
   
   setup_pw = .FALSE.
   ! initialise environment
@@ -85,12 +85,17 @@ PROGRAM two_body
   ENDIF 
 
   ! open streaming output files (only the master will write)
-  iun_vpw = 237
-  iun_vtot = 238
-  IF (ionode) THEN
-    OPEN (iun_vpw, file = 'Vcoulomb.txt')
-    OPEN (iun_vtot, file = 'Vcoulomb_PAW.txt')
-  END IF
+  ! iun_vpw = 237
+  ! iun_vtot = 238
+  ! IF (ionode) THEN
+  !   OPEN (iun_vpw, file = 'Vcoulomb.txt')
+  !   OPEN (iun_vtot, file = 'Vcoulomb_PAW.txt')
+  ! END IF
+
+  ALLOCATE(total_integral(2,num_bands,num_bands,num_bands,num_bands)) 
+  ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
+  total_integral = CMPLX(0.D0, 0.D0, kind=DP)
+  Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqstot = nkstot_eff
   nqs = nqstot
@@ -125,35 +130,18 @@ PROGRAM two_body
             
             ! compute the one center integral of the two-body system: Vˆ1_ijab - \tilde{V}ˆ1_ijab
             IF (okpaw) THEN
-
-              !WRITE (stdout, '(5x,A)') 'computing one center integral' 
               CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
-              ! IF (REAL(one_center_integral(1)) > 1E-4) THEN
-              !   WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1)
-              ! END IF
             ENDIF 
-
             !WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1) 
             
             ! compute the plane wave integral of the two-body system 
             CALL pw_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
 
-            !WRITE (stdout, '(5x,A, 2ES24.16)') 'pw_integral=', pw_integral(1)
-
-            ! reduce across pools and stream results to disk to avoid nb^4 memory
-            CALL mp_sum(pw_integral, intra_bgrp_comm)
-            IF (okpaw) CALL mp_sum(one_center_integral, intra_bgrp_comm)
-            IF (ionode) THEN
-              WRITE(iun_vpw, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
-                   REAL(pw_integral(1)), AIMAG(pw_integral(1))
-              IF (okpaw) THEN
-                WRITE(iun_vtot, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
-                     REAL(pw_integral(1)+one_center_integral(1)), AIMAG(pw_integral(1)+one_center_integral(1))
-              ELSE
-                WRITE(iun_vtot, '(4I5, 3X, 2ES24.16)') i_bnd, j_bnd, a_bnd, b_bnd, &
-                     REAL(pw_integral(1)), AIMAG(pw_integral(1))
-              END IF
-            END IF
+             ! compute the total integral of the two-body system by adding the one center and the plane wave integral
+            Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
+            total_integral (:,i_bnd, j_bnd, a_bnd, b_bnd) = total_integral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:) &
+                                                            + one_center_integral(:)
+            
           END DO
         END DO
       END DO
@@ -161,10 +149,12 @@ PROGRAM two_body
     CALL kcw_deallocate_q ()
   END DO
 
-  IF (ionode) THEN
-    CLOSE(iun_vpw)
-    CLOSE(iun_vtot)
-  END IF
+  ! IF (ionode) THEN
+  !   CLOSE(iun_vpw)
+  !   CLOSE(iun_vtot)
+  ! END IF
+  CALL mp_sum (Vintegral, intra_bgrp_comm)
+  CALL mp_sum (total_integral, intra_bgrp_comm)
 
   ! deallocate all
   CALL deallocate_bec_type(becpsi)
@@ -174,7 +164,7 @@ PROGRAM two_body
   IF (ALLOCATED(rhowann_opt)) DEALLOCATE(rhowann_opt)
   !DEALLOCATE(rho_bec_opt)
 
-  ! results have been streamed during computation; nothing else to print
+  CALL write_coulomb(Vintegral, total_integral, num_bands)
 
   !close all the opened buffers 
   WRITE(stdout,'(/,5X, "INFO: Closing buffers")')
@@ -183,8 +173,6 @@ PROGRAM two_body
   CALL close_buffer  (iuwfc_wann_allk,'delete')
   CALL close_buffer  (iuwfc_wann,'delete')
 
-
-  ! no nb^4 arrays allocated
 
   CALL environment_end ( 'TWO_BODY_INT' )
   !

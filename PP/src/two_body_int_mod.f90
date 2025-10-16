@@ -64,7 +64,6 @@ CONTAINS
       !indexes of the AE wave functions
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
       REAL(DP) :: weight_q
-      COMPLEX(DP) :: temp_sum
 
       ! ! compute the integral of the all-electron wfns = K_ijlk : Eq. 33 Ref. 1 
       ! CALL PAW_init_fock_kernel() 
@@ -104,7 +103,6 @@ CONTAINS
                     m_kb = lmcd0 + mh
                     DO lh = 1, nh(np)
                       l_kb = lmcd0 + lh
-                
                       ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                       DO is= 1, nspin_mag
                         !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
@@ -121,44 +119,6 @@ CONTAINS
                         !
                         END IF
                       ENDDO
-        ! ! Accumulate the double sum over (lh,mh) first into a scalar, then update spins
-        !           IF (read_unitary_matrix) THEN
-        !             ! Using rotated PAW charge products from rho_bec
-        !             ! temp_sum = sum_{lh,mh} ke(lh,mh,ch,dh) * rho_ik(lh,mh)
-        !             ! rho_ik(lh,mh) = rho_bec(i_wann, a_wann, lmcd0+lh, lmcd0+mh)
-        !             ! rho_lj(ch,dh) = rho_bec(j_wann, b_wann, c_kb, d_kb)
-        !             ! Note: keep first index innermost for contiguous access
-        !             ! and avoid per-iteration branching inside the tight loop
-        !             temp_sum = ZERO
-        !             DO mh = 1, nh(np)
-        !               m_kb = lmcd0 + mh
-        !               DO lh = 1, nh(np)
-        !                 l_kb = lmcd0 + lh
-        !                 temp_sum = temp_sum + ke(np)%k(lh, mh, ch, dh) * &
-        !                            rho_bec(i_wann, a_wann, l_kb, m_kb)
-        !               ENDDO
-        !             ENDDO
-        !             temp_sum = 0.5_dp * weight_q * temp_sum * rho_bec(j_wann, b_wann, c_kb, d_kb)
-        !             DO is = 1, nspin_mag
-        !               one_center_integral(is) = one_center_integral(is) + temp_sum
-        !             ENDDO
-        !           ELSE
-        !             ! Without rotation, only <beta|phi> and <beta|psi>
-        !             temp_sum = ZERO
-        !             DO mh = 1, nh(np)
-        !               m_kb = lmcd0 + mh
-        !               DO lh = 1, nh(np)
-        !                 l_kb = lmcd0 + lh
-        !                 temp_sum = temp_sum + ke(np)%k(lh, mh, ch, dh) * &
-        !                            CONJG(becphi%k(l_kb, i_wann)) * becpsi%k(m_kb, a_wann)
-        !               ENDDO
-        !             ENDDO
-        !             temp_sum = 0.5_dp * weight_q * temp_sum * &
-        !                        CONJG(becphi%k(c_kb, j_wann)) * becpsi%k(d_kb, b_wann)
-        !             DO is = 1, nspin_mag
-        !               one_center_integral(is) = one_center_integral(is) + temp_sum
-        !             ENDDO
-        !           END IF
                     ENDDO !lh
                   ENDDO !mh
                 ENDDO !ch
@@ -637,19 +597,9 @@ CONTAINS
     IF (okpaw) THEN
       DO nband = 1, dim_ks
         DO mband = 1, dim_ks
-          ! rho_aux(:) = rho_ks(:, mband, nband, 1)/nkstot_eff
           DO jband = 1, num_wann
-            ! u_aux = unimatrx_opt(nband, jband, ikq)
             DO iband = 1, num_wann
-                ! rhowann_opt(:, iband, jband, 1) = rhowann_opt(:, iband, jband, 1) + conjg(unimatrx_opt(mband, iband, ik)) &
-                ! * rho_aux(:) * u_aux 
-
-                ! IF (okpaw) THEN
-                ! ! If PAW is used, we need to rotate the becpsi and becphi
-                ! ! to compute rho_q,ij^lm = <psi_i,k|beta_l><beta_m|psi_j,k+q> in the Wannier Gauge
-                !   uni_opt = .FALSE.
                   CALL rotate_rho_bec (mband, nband, iband, jband, ik, ikq, uni_opt)
-                ! ENDIF
             ENDDO
           ENDDO
         ENDDO
