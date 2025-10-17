@@ -95,14 +95,15 @@ CONTAINS
               lmcd0 = ofsbeta(ia)
               ! The first beta function (index in the solid) for each atom
               ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
-              !!$omp parallel do collapse(5) private(d_kb, c_kb, m_kb, l_kb) reduction(+:one_center_integral)
+              !$omp parallel do collapse(4) private(dh, ch, mh, lh, d_kb, c_kb, m_kb, l_kb, is) reduction(+:one_center_integral)
               DO dh = 1, nh(np)
-                d_kb = lmcd0 + dh
                 DO ch = 1, nh(np)
-                  c_kb = lmcd0 + ch
                   DO mh = 1, nh(np)
-                    m_kb = lmcd0 + mh
                     DO lh = 1, nh(np)
+                      ! Compute indices inside the collapsed loop
+                      d_kb = lmcd0 + dh
+                      c_kb = lmcd0 + ch
+                      m_kb = lmcd0 + mh
                       l_kb = lmcd0 + lh
                       ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                       DO is= 1, nspin_mag
@@ -124,7 +125,7 @@ CONTAINS
                   ENDDO !mh
                 ENDDO !ch
               ENDDO !dh
-              !!$omp end parallel do
+              !$omp end parallel do
               !
             END IF
           ENDDO ! nat
@@ -272,9 +273,11 @@ CONTAINS
       ! END IF 
 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
+      !$omp parallel do private(is)
       DO is = 1, nspin_mag !one for spin component, other for non spin component
         pw_integral(is) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:,ip))  
       ENDDO
+      !$omp end parallel do
 
 
   END SUBROUTINE pw_int
@@ -589,11 +592,14 @@ CONTAINS
 
     ! Use band-space matrix multiplications per real-space point to accelerate
     ! rhowann_opt(ir,:,:) += U_opt(ik)^\dagger * (rho_ks(ir,:,:) / nkstot_eff) * U_opt(ikq)
+    !$omp parallel do private(ir)
     DO ir = 1, dfftp%nnr
       w_temp1(:,:) = MATMUL(rho_ks(ir,1:dim_ks,1:dim_ks,1)/nkstot_eff, unimatrx_opt(1:dim_ks,1:num_wann,ikq))
       w_temp2(:,:) = MATMUL(CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks,1:num_wann,ik))), w_temp1(:,:))
+      !$omp atomic update
       rhowann_opt(ir,1:num_wann,1:num_wann,1) = rhowann_opt(ir,1:num_wann,1:num_wann,1) + w_temp2(:,:)
     ENDDO
+    !$omp end parallel do
 
     ! Preserve PAW rotation of becpsi and becphi in Wannier gauge
     IF (okpaw) THEN
@@ -609,11 +615,14 @@ CONTAINS
     ENDIF
     
     ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_wann_opt_nm * U_mj
+    !$omp parallel do private(ir)
     DO ir = 1, dfftp%nnr
       w_temp1(1:num_wann,1:num_wann) = MATMUL(rhowann_opt(ir,1:num_wann,1:num_wann,1), unimatrx(1:num_wann,1:num_wann,ikq))
       w_temp2(1:num_wann,1:num_wann) = MATMUL(CONJG(TRANSPOSE(unimatrx(1:num_wann,1:num_wann,ik))), w_temp1(1:num_wann,1:num_wann))
+      !$omp atomic update
       rhowann(ir,1:num_wann,1:num_wann,1) = rhowann(ir,1:num_wann,1:num_wann,1) + w_temp2(1:num_wann,1:num_wann)
     ENDDO
+    !$omp end parallel do
 
     IF (okpaw) THEN
       uni_opt = .FALSE.
@@ -798,54 +807,6 @@ CONTAINS
           
   END SUBROUTINE compute_becpsi
 
-  SUBROUTINE becpsi_init ()
-    ! This subroutine initializes the becpsi variable for all k points
-    ! then rotate it to the k+q grid
-
-    USE klist,              ONLY: nkstot, igk_k, nks, ngk, xk
-    USE units_lr,          ONLY: iuwfc
-    USE us_exx,             ONLY : becxx, store_becxx0
-    USE uspp,               ONLY : nkb
-    USE uspp_init,          ONLY : init_us_2
-    USE wvfct,              ONLY: nbnd, npwx, wg, current_k
-    USE becmod,             ONLY: allocate_bec_type
-    USE noncollin_module,   ONLY: npol 
-    USE exx_base,           ONLY: nkqs, index_sym, index_xk, xkq_collect
-    USE control_kcw,        ONLY: evc0, num_wann, iuwfc_wann
-    USE us_exx,             ONLY: rotate_becxx
-    USE buffers,            ONLY : get_buffer
-    USE io_files,              ONLY : nwordwfc
-    
-    INTEGER :: lrwfc, npw, ik
-    TYPE(bec_type), ALLOCATABLE :: becpsi_list(:)
-
-    lrwfc = nbnd * npwx * npol
-
-    IF (.NOT. ALLOCATED(becpsi_list)) THEN
-      ALLOCATE( becpsi_list(nks) )
-      DO ik = 1,nks
-        CALL allocate_bec_type( nkb, nbnd, becpsi_list(ik) )
-      ENDDO
-    ENDIF
-
-    DO ik = 1, nks
-
-      CALL get_buffer ( evc0, nwordwfc, iuwfc, ik ) 
-      npw = ngk(ik)
-
-      CALL compute_becpsi ( npw, igk_k(:,ik), xk(:,ik), evc0, becpsi_list(ik) )
-
-      CALL store_becxx0(ik, becpsi_list(ik))
-
-    ENDDO
-
-    ! For US/PAW only: compute <beta_I|psi_j,k+q> for the entire 
-    ! de-symmetrized k+q grid by rotating the ones from the irreducible wedge
-    CALL rotate_becxx( nkqs, index_xk, index_sym, xkq_collect )
-
-  END SUBROUTINE becpsi_init
-
-
 
   SUBROUTINE write_coulomb(Vintegral, total_integral, num_bands)
     USE kinds,                ONLY : DP
@@ -937,6 +898,54 @@ CONTAINS
     CALL qpointlist(dfftp, tabp) 
 
   END SUBROUTINE allocate_bec_var
+
+  ! this is probably useless
+  SUBROUTINE becpsi_init ()
+    ! This subroutine initializes the becpsi variable for all k points
+    ! then rotate it to the k+q grid
+
+    USE klist,              ONLY: nkstot, igk_k, nks, ngk, xk
+    USE units_lr,          ONLY: iuwfc
+    USE us_exx,             ONLY : becxx, store_becxx0
+    USE uspp,               ONLY : nkb
+    USE uspp_init,          ONLY : init_us_2
+    USE wvfct,              ONLY: nbnd, npwx, wg, current_k
+    USE becmod,             ONLY: allocate_bec_type
+    USE noncollin_module,   ONLY: npol 
+    USE exx_base,           ONLY: nkqs, index_sym, index_xk, xkq_collect
+    USE control_kcw,        ONLY: evc0, num_wann, iuwfc_wann
+    USE us_exx,             ONLY: rotate_becxx
+    USE buffers,            ONLY : get_buffer
+    USE io_files,              ONLY : nwordwfc
+    
+    INTEGER :: lrwfc, npw, ik
+    TYPE(bec_type), ALLOCATABLE :: becpsi_list(:)
+
+    lrwfc = nbnd * npwx * npol
+
+    IF (.NOT. ALLOCATED(becpsi_list)) THEN
+      ALLOCATE( becpsi_list(nks) )
+      DO ik = 1,nks
+        CALL allocate_bec_type( nkb, nbnd, becpsi_list(ik) )
+      ENDDO
+    ENDIF
+
+    DO ik = 1, nks
+
+      CALL get_buffer ( evc0, nwordwfc, iuwfc, ik ) 
+      npw = ngk(ik)
+
+      CALL compute_becpsi ( npw, igk_k(:,ik), xk(:,ik), evc0, becpsi_list(ik) )
+
+      CALL store_becxx0(ik, becpsi_list(ik))
+
+    ENDDO
+
+    ! For US/PAW only: compute <beta_I|psi_j,k+q> for the entire 
+    ! de-symmetrized k+q grid by rotating the ones from the irreducible wedge
+    CALL rotate_becxx( nkqs, index_xk, index_sym, xkq_collect )
+
+  END SUBROUTINE becpsi_init
 
 END MODULE two_body_int
 

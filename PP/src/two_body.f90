@@ -33,6 +33,7 @@ PROGRAM two_body
   USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb, &
                                  becpsi_init, allocate_bec_var, becpsi, becphi, rho_bec, rho_ks, &
                                  rhowann_opt
+  USE omp_lib,            ONLY : omp_set_num_threads, omp_get_max_threads, omp_get_num_threads
   
   IMPLICIT NONE
   !TYPE(bec_type) :: becpsi  
@@ -51,6 +52,10 @@ PROGRAM two_body
   CALL mp_startup ()
   !
   CALL environment_start ( 'TWO_BODY_INT' )
+
+  WRITE(stdout,*) 'OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()
+  WRITE(stdout,*) 'MAX THREADS IN OPENMP=', OMP_GET_MAX_THREADS()
+  
  
   !
   CALL setup_two_body(num_bands)
@@ -58,8 +63,9 @@ PROGRAM two_body
   ! and setup all the PW and KCW variables needed for the calculation
 
   ALLOCATE(band_indexes(num_bands))
-  band_indexes = (/ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10/)
   ! allow this to be specified in the input file
+  band_indexes = (/ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10/)
+
 
   !non collinear not implemented yet
   nrho = 1
