@@ -3,6 +3,7 @@ MODULE two_body_int
   USE kinds,              ONLY : DP
   USE noncollin_module,     ONLY : npol
   USE becmod,             ONLY : bec_type
+  USE omp_lib
 
   IMPLICIT NONE
   COMPLEX(KIND=DP), PARAMETER :: ZERO = (0.D0, 0.D0)
@@ -72,6 +73,7 @@ CONTAINS
       one_center_integral = ZERO
       weight_q = 1.D0/nqstot
       
+      
       ! Option to speedup :Precompute rho_ik and rho_lj
       ! allocate(rho_ik(nh(np),nh(np)), rho_lj(nh(np),nh(np)))
       ! do lh=1,nh(np)
@@ -95,7 +97,7 @@ CONTAINS
               lmcd0 = ofsbeta(ia)
               ! The first beta function (index in the solid) for each atom
               ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
-              !$omp parallel do collapse(4) private(dh, ch, mh, lh, d_kb, c_kb, m_kb, l_kb, is) reduction(+:one_center_integral)
+              !!$omp parallel do collapse(4) private(dh, ch, mh, lh, d_kb, c_kb, m_kb, l_kb, is)
               DO dh = 1, nh(np)
                 DO ch = 1, nh(np)
                   DO mh = 1, nh(np)
@@ -108,6 +110,7 @@ CONTAINS
                       ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                       DO is= 1, nspin_mag
                         !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
+                        !!$omp critical
                         IF (read_unitary_matrix) THEN 
                           one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
                                                 * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
@@ -120,12 +123,13 @@ CONTAINS
                                       * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1 
                         !
                         END IF
+                        !!$omp end critical
                       ENDDO
                     ENDDO !lh
                   ENDDO !mh
                 ENDDO !ch
               ENDDO !dh
-              !$omp end parallel do
+              !!$omp end parallel do
               !
             END IF
           ENDDO ! nat
@@ -273,11 +277,11 @@ CONTAINS
       ! END IF 
 
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
-      !$omp parallel do private(is)
+      !!$omp parallel do private(is)
       DO is = 1, nspin_mag !one for spin component, other for non spin component
         pw_integral(is) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:,ip))  
       ENDDO
-      !$omp end parallel do
+      !!$omp end parallel do
 
 
   END SUBROUTINE pw_int
@@ -592,14 +596,15 @@ CONTAINS
 
     ! Use band-space matrix multiplications per real-space point to accelerate
     ! rhowann_opt(ir,:,:) += U_opt(ik)^\dagger * (rho_ks(ir,:,:) / nkstot_eff) * U_opt(ikq)
-    !$omp parallel do private(ir)
+    !!$omp parallel do private(ir)
     DO ir = 1, dfftp%nnr
       w_temp1(:,:) = MATMUL(rho_ks(ir,1:dim_ks,1:dim_ks,1)/nkstot_eff, unimatrx_opt(1:dim_ks,1:num_wann,ikq))
       w_temp2(:,:) = MATMUL(CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks,1:num_wann,ik))), w_temp1(:,:))
-      !$omp atomic update
+      !!$omp critical
       rhowann_opt(ir,1:num_wann,1:num_wann,1) = rhowann_opt(ir,1:num_wann,1:num_wann,1) + w_temp2(:,:)
+      !!$omp end critical
     ENDDO
-    !$omp end parallel do
+    !!$omp end parallel do
 
     ! Preserve PAW rotation of becpsi and becphi in Wannier gauge
     IF (okpaw) THEN
@@ -615,14 +620,15 @@ CONTAINS
     ENDIF
     
     ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_wann_opt_nm * U_mj
-    !$omp parallel do private(ir)
+    !!$omp parallel do private(ir)
     DO ir = 1, dfftp%nnr
       w_temp1(1:num_wann,1:num_wann) = MATMUL(rhowann_opt(ir,1:num_wann,1:num_wann,1), unimatrx(1:num_wann,1:num_wann,ikq))
       w_temp2(1:num_wann,1:num_wann) = MATMUL(CONJG(TRANSPOSE(unimatrx(1:num_wann,1:num_wann,ik))), w_temp1(1:num_wann,1:num_wann))
-      !$omp atomic update
+      !!$omp critical
       rhowann(ir,1:num_wann,1:num_wann,1) = rhowann(ir,1:num_wann,1:num_wann,1) + w_temp2(1:num_wann,1:num_wann)
+      !!$omp end critical
     ENDDO
-    !$omp end parallel do
+    !!$omp end parallel do
 
     IF (okpaw) THEN
       uni_opt = .FALSE.

@@ -55,6 +55,11 @@ PROGRAM two_body
 
   WRITE(stdout,*) 'OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()
   WRITE(stdout,*) 'MAX THREADS IN OPENMP=', OMP_GET_MAX_THREADS()
+  ! Debug: Print OpenMP thread information
+  !$OMP PARALLEL
+  Write(*,*) 'Hello'
+  WRITE(stdout,*) 'one_center_int: OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()    !%OMP END PARALLEL
+  !$OMP END PARALLEL
   
  
   !
