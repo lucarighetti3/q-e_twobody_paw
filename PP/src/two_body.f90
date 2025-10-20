@@ -33,7 +33,7 @@ PROGRAM two_body
   USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb, &
                                  becpsi_init, allocate_bec_var, becpsi, becphi, rho_bec, rho_ks, &
                                  rhowann_opt
-  USE omp_lib,            ONLY : omp_set_num_threads, omp_get_max_threads, omp_get_num_threads
+  !USE omp_lib,            ONLY : omp_set_num_threads, omp_get_max_threads, omp_get_num_threads
   
   IMPLICIT NONE
   !TYPE(bec_type) :: becpsi  
@@ -53,13 +53,13 @@ PROGRAM two_body
   !
   CALL environment_start ( 'TWO_BODY_INT' )
 
-  WRITE(stdout,*) 'OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()
-  WRITE(stdout,*) 'MAX THREADS IN OPENMP=', OMP_GET_MAX_THREADS()
-  ! Debug: Print OpenMP thread information
-  !$OMP PARALLEL
-  Write(*,*) 'Hello'
-  WRITE(stdout,*) 'one_center_int: OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()    !%OMP END PARALLEL
-  !$OMP END PARALLEL
+  ! WRITE(stdout,*) 'OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()
+  ! WRITE(stdout,*) 'MAX THREADS IN OPENMP=', OMP_GET_MAX_THREADS()
+  ! ! Debug: Print OpenMP thread information
+  ! !$OMP PARALLEL
+  ! Write(*,*) 'Hello'
+  ! WRITE(stdout,*) 'one_center_int: OMP_NUM_THREADS=', OMP_GET_NUM_THREADS()    !%OMP END PARALLEL
+  ! !$OMP END PARALLEL
   
  
   !
@@ -125,7 +125,7 @@ PROGRAM two_body
     CALL kcw_allocate_q ( ) 
     
     CALL build_rhowann(iq, num_bands)
-    IF (ALLOCATED(rho_ks)) DEALLOCATE(rho_ks)
+    !IF (ALLOCATED(rho_ks)) DEALLOCATE(rho_ks)
     !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
 
      WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
