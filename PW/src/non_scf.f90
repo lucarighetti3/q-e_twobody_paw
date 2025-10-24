@@ -87,6 +87,8 @@ SUBROUTINE non_scf( )
     CALL sum_band()
   END IF 
   !
+  WRITE(stdout, *) 'total charge density in r space is', SUM(REAL(rho%of_r(:,1)))
+  WRITE(stdout, *) 'total charge density in g space is', SUM(REAL(rho%of_g(:,1)))
   ! ... calculate weights of Kohn-Sham orbitals (only weights, not Ef,
   ! ... for a "bands" calculation where Ef is read from data file)
   ! ... may be needed in further calculations such as phonon

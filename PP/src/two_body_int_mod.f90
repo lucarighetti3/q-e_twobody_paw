@@ -99,13 +99,13 @@ CONTAINS
               ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
               !!$omp parallel do collapse(4) private(dh, ch, mh, lh, d_kb, c_kb, m_kb, l_kb, is)
               DO dh = 1, nh(np)
+                d_kb = lmcd0 + dh
                 DO ch = 1, nh(np)
+                  c_kb = lmcd0 + ch
                   DO mh = 1, nh(np)
+                    m_kb = lmcd0 + mh
                     DO lh = 1, nh(np)
                       ! Compute indices inside the collapsed loop
-                      d_kb = lmcd0 + dh
-                      c_kb = lmcd0 + ch
-                      m_kb = lmcd0 + mh
                       l_kb = lmcd0 + lh
                       ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                       DO is= 1, nspin_mag
@@ -422,6 +422,7 @@ CONTAINS
     !! The global index of k-points
     !
     INTEGER :: global_ik, ik_eff, ip
+    COMPLEX (DP) :: charge_d
     INTEGER, INTENT(IN) :: igk_k_all(:,:), ngk_all(:)  
     ! index of G corresponding to a given index of k+G, number of plane waves for each k point
     !
@@ -435,7 +436,8 @@ CONTAINS
     IF (allocated(rho_bec)) rho_bec = ZERO
     IF (allocated(rho_bec_opt)) rho_bec_opt = ZERO
     IF (allocated(rho_ks)) rho_ks = ZERO 
-       
+      
+    charge_d = 0.d0
 
     DO ik = 1, nks
       ! CHECK: Need to understand/think more about pool parallelization
@@ -517,6 +519,11 @@ CONTAINS
         !
         ENDDO ! mband
       ENDDO ! nbands
+      
+      DO nband=1, dim_ks
+        charge_d = charge_d + SUM(REAL(rho_ks(:,nband,nband,1)))
+      ENDDO
+      WRITE(stdout,*) 'the total charge density in real space is ', charge_d
       num_wann = num_bands  
       IF (read_unitary_matrix) THEN  
         CALL rotate_rho_ks (ik, ikq)
