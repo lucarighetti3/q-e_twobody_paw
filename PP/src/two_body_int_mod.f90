@@ -3,7 +3,6 @@ MODULE two_body_int
   USE kinds,              ONLY : DP
   USE noncollin_module,     ONLY : npol
   USE becmod,             ONLY : bec_type
-  USE omp_lib
 
   IMPLICIT NONE
   COMPLEX(KIND=DP), PARAMETER :: ZERO = (0.D0, 0.D0)
@@ -520,10 +519,6 @@ CONTAINS
         ENDDO ! mband
       ENDDO ! nbands
       
-      DO nband=1, dim_ks
-        charge_d = charge_d + SUM(REAL(rho_ks(:,nband,nband,1)))
-      ENDDO
-      WRITE(stdout,*) 'the total charge density in real space is ', charge_d
       num_wann = num_bands  
       IF (read_unitary_matrix) THEN  
         CALL rotate_rho_ks (ik, ikq)
