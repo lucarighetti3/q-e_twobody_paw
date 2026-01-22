@@ -38,6 +38,9 @@ PROGRAM two_body
   !TYPE(bec_type) :: becpsi  
   INTEGER :: i_bnd, j_bnd, a_bnd, b_bnd, i_ind, j_ind, a_ind, b_ind
   LOGICAL :: do_band, setup_pw
+  LOGICAL :: one_body
+  !If true compute also the one-body matrix elements in the wannier basis
+  !TODO read it from input file
 
   COMPLEX(DP):: one_center_integral(2), pw_integral(2)
   INTEGER, ALLOCATABLE :: band_indexes(:)
@@ -46,9 +49,12 @@ PROGRAM two_body
   COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:,:), Vintegral(:,:,:,:,:)
   
   setup_pw = .FALSE.
+  one_body = .TRUE.
   ! initialise environment
   !
-  CALL mp_startup ()
+#if defined(__MPI)
+  CALL mp_startup ( )
+#endif
   !
   CALL environment_start ( 'TWO_BODY_INT' )
  
@@ -153,9 +159,12 @@ PROGRAM two_body
   !   CLOSE(iun_vpw)
   !   CLOSE(iun_vtot)
   ! END IF
-  CALL mp_sum (Vintegral, intra_bgrp_comm)
-  CALL mp_sum (total_integral, intra_bgrp_comm)
-
+  
+  IF (one_body) THEN
+    ! Compute the one-body matrix elements in the Wannier basis
+    CALL compute_one_body_matrix()
+  END IF
+  
   ! deallocate all
   CALL deallocate_bec_type(becpsi)
   CALL deallocate_bec_type(becphi)
@@ -292,10 +301,12 @@ USE command_line_options, ONLY : nband_, ntg_
      READ (5, two_body_int, iostat = ios)
      !
      tmp_dir = trimcheck (outdir)
-     CALL mp_bcast (ios, ionode_id, intra_image_comm )
-      IF (ios /= 0) CALL errore ('total_integral_paw', 'reading two_body_int namelist', abs (ios) )
-     !
+     
   ENDIF
+  
+  CALL mp_bcast (ios, ionode_id, intra_image_comm )
+  IF (ios /= 0) CALL errore ('total_integral_paw', 'reading two_body_int namelist', abs (ios) )
+  !
   !
   IF (ionode ) READ( 5, WANNIER, IOSTAT = ios )
   CALL mp_bcast(ios, ionode_id, intra_image_comm)

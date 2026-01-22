@@ -276,6 +276,8 @@ CONTAINS
         pw_integral(is) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:,ip))  
       ENDDO
 
+      !sum over band parallelization
+      CALL mp_sum(pw_integral, intra_bgrp_comm)
 
   END SUBROUTINE pw_int
 
@@ -520,6 +522,7 @@ CONTAINS
       END IF
     ENDDO ! kpoints
     !
+    !mp_sum for rhowann over different pools
     CALL mp_sum( rhowann, inter_pool_comm )
     ! ... Sum up the results over k point in different pools
     !
@@ -680,7 +683,7 @@ CONTAINS
           
           DO ih = 1, nh(nt)
             ikb = ofsbeta(ia) + ih
-            DO jh = ih, nh(nt)
+            DO jh = 1, nh(nt)
               jkb = ofsbeta(ia) + jh
               IF (uni_opt) THEN 
                 ! ! For a fixed (jkb, ikb), rotate over bands:
