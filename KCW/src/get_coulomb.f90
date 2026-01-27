@@ -151,10 +151,6 @@ DO jwann = 1, num_wann
       rhor(:, ip) = rhor(:, ip) * EXP( -IMAG*tpi*DOT_PRODUCT(x_q_cryst(:),irvect_shifted(:,ir)) )
       CALL bare_pot ( rhor, rhog, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
       
-      ! IF (ir .eq. 8 .and. jwann .eq. 1 .and. iwann .eq. 1) THEN
-      !   WRITE(*,*) "The sum of delta_vg is ",  SUM( REAL(delta_vg(:,1)) )
-      !   WRITE(*,*) "the sum of rhog is ", SUM( REAL(rhog_iwann(:,1)) )
-      ! end IF
       ! for now we only work with the density, i.e. ip = 1
       ! we evaluate 
       !   <jwann, R| Vxc | iwann, 0> = <deltaVg | rhog(iwann)>

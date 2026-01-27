@@ -265,15 +265,9 @@ CONTAINS
       ! WRITE(stdout, *) 'rhog_bj', SUM(REAL(rhog_bj_wann(:,1)))
       ! WRITE(stdout, *) 'deltav_bj', SUM(REAL(delta_vg(:,1)))
 
-      !write to stdout the sum of delta_vg 1st component
-      ! IF (i_wann == j_wann .AND. a_wann == b_wann .AND. b_wann == a_wann) THEN
-      !   WRITE(stdout, '(  8X, "The sum of delta_vg is ", 3F12.7)') SUM( REAL(delta_vg(:,1)) )
-      !   WRITE(stdout, '(  8X, "The sum of rho_g is ", 3F12.7)') SUM( REAL(rhog_ia_wann(:,1)) )
-      ! END IF 
-
       !3) multiply in G-space rho and delta_V to get V bare by summing over G 
-      DO is = 1, nspin_mag !one for spin component, other for non spin component
-        pw_integral(is) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:,ip))  
+      DO is = 1, nspin_mag !one for spin component, other for alpha-beta spin component
+        pw_integral(spin_index(is)) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:, 1))  
       ENDDO
 
       !sum over band parallelization
@@ -358,7 +352,7 @@ CONTAINS
     !! rho(r) = \sum_q exp[iqr]rho_q(r) 
     !! rho_q(r) = \sum_k u^*_{k,n}(r) u_{k+q,n}(r)
     !! The k+q is rewritten as p+G with p in the 1BZ, then u_{k+q,n}(r) = u_p(r)exp{-iGr}
-    ! Taken from KCW/src/rho_of_q.f90
+    ! Adapted from KCW/src/rho_of_q.f90
     !
     USE kinds,                ONLY : DP
     USE fft_base,             ONLY : dffts,dfftp
@@ -439,13 +433,16 @@ CONTAINS
       ! Solved for now with WFs Broadcast (See bcast_wfc.f90) 
       !
       IF ( lsda ) current_spin = isk(ik)
+      ! This ensures that in LSDA calculations we consider only the ONE SPIN component
       IF ( lsda .AND. current_spin /= spin_component) CYCLE
       !
-      !
-      !write spin component to stdout
       WRITE(stdout,'(  5X, "INFO: spin component = ", i3)') spin_component 
+
       global_ik = global_kpoint_index (nkstot,ik)
-      global_ik = global_ik - (spin_component -1)*nkstot_eff
+      ! compute the correct index of the k-point (for spin-polarized calculation)
+      ! Wannier matrix have only nkstot_eff k-points (one spin component only)
+      ik_eff = global_ik - (spin_component -1) * nkstot_eff
+
       lrwfc = num_wann*npwx*npol
       CALL get_buffer ( evc0, nwordwfc, iuwfc, ik ) 
       !! ... Retrive the ks function (in the KS Gauge)
@@ -456,8 +453,8 @@ CONTAINS
           CALL compute_becpsi (npw_k, igk_k(:,ik), xk(:,ik), evc0, becphi)
       ENDIF 
       !
-      ikq = map_ikq(global_ik)
-      g_vect(:) = shift_1bz(:,global_ik)
+      ikq = map_ikq(ik_eff)
+      g_vect(:) = shift_1bz(:,ik_eff)
       !! ... The index ikq in the 1BZ corresponding at the k+q, and the vector G_bar defining the shift 
       !! ... xk(:,ikq)+G_bar = xk(:,k+q)
       !! ... see compute_map_ikq_single.f90
@@ -514,7 +511,7 @@ CONTAINS
       ENDDO ! nbands
       num_wann = num_bands  
       IF (read_unitary_matrix) THEN  
-        CALL rotate_rho_ks (ik, ikq)
+        CALL rotate_rho_ks (ik_eff, ikq)
         !Rotate the KS density in r-space to the Wannier Gauge  
       ELSE
         rhowann(:, :, :, 1) = rhowann(:, :, :, 1) + rho_ks(:, :, :, 1)/nkstot_eff
@@ -522,9 +519,8 @@ CONTAINS
       END IF
     ENDDO ! kpoints
     !
-    !mp_sum for rhowann over different pools
-    CALL mp_sum( rhowann, inter_pool_comm )
     ! ... Sum up the results over k point in different pools
+    CALL mp_sum( rhowann, inter_pool_comm )
     !
     CALL stop_clock ('rho_of_q')
     CALL print_clock ('rho_of_q')
@@ -532,7 +528,7 @@ CONTAINS
 
   END SUBROUTINE rho_of_q_2ind
 
-  SUBROUTINE rotate_rho_ks (ik, ikq )
+  SUBROUTINE rotate_rho_ks (ik_eff, ikq )
       ! This subroutine rotates the KS density in r-space to Wannier Gauge
       !! It uses the unitary matrix read in read_wannier.f90
       !! The unitary matrix U are stored in unimatrx, unimatrx_opt (if disentangle).
@@ -553,13 +549,11 @@ CONTAINS
 
     IMPLICIT NONE
     
-    INTEGER, INTENT(IN) :: ik,ikq 
-    INTEGER :: n_orb, ik_eff, ikq_eff
-    INTEGER :: lrwfc, global_ik
-    INTEGER :: dim_ks
-    INTEGER :: ir
+    INTEGER, INTENT(IN) :: ik_eff, ikq
+    INTEGER :: n_orb
+    INTEGER :: lrwfc
+    INTEGER :: dim_ks, ir
 
-    INTEGER, EXTERNAL :: global_kpoint_index
     INTEGER :: nband, mband 
     INTEGER :: iband, jband
     LOGICAL :: uni_opt
@@ -571,7 +565,6 @@ CONTAINS
 
     uni_opt = .TRUE.
 
-    !ikq_eff = global_ikq - (isk(ikq)-1)*(nkstot_eff) !! ikq is the index of k+q in the 1BZ (i.e. p ) 
     !! ... In PW the spin down are treatead as k points. In W90 I have only up or dw
     !! ... and ik run always from 1 to nkstot_eff (see read_wannier.f90). 
     dim_ks = nbnd
@@ -591,10 +584,10 @@ CONTAINS
     END IF
 
     ! Use band-space matrix multiplications per real-space point to accelerate
-    ! rhowann_opt(ir,:,:) += U_opt(ik)^\dagger * (rho_ks(ir,:,:) / nkstot_eff) * U_opt(ikq)
+    ! rhowann_opt(ir,:,:) += U_opt(ik_eff)^\dagger * (rho_ks(ir,:,:) / nkstot_eff) * U_opt(ikq)
     DO ir = 1, dfftp%nnr
       w_temp1(:,:) = MATMUL(rho_ks(ir,1:dim_ks,1:dim_ks,1)/nkstot_eff, unimatrx_opt(1:dim_ks,1:num_wann,ikq))
-      w_temp2(:,:) = MATMUL(CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks,1:num_wann,ik))), w_temp1(:,:))
+      w_temp2(:,:) = MATMUL(CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks,1:num_wann,ik_eff))), w_temp1(:,:))
       rhowann_opt(ir,1:num_wann,1:num_wann,1) = rhowann_opt(ir,1:num_wann,1:num_wann,1) + w_temp2(:,:)
     ENDDO
 
@@ -604,7 +597,7 @@ CONTAINS
         DO mband = 1, dim_ks
           DO jband = 1, num_wann
             DO iband = 1, num_wann
-                  CALL rotate_rho_bec (mband, nband, iband, jband, ik, ikq, uni_opt)
+                  CALL rotate_rho_bec (mband, nband, iband, jband, ik_eff, ikq, uni_opt)
             ENDDO
           ENDDO
         ENDDO
@@ -614,7 +607,7 @@ CONTAINS
     ! Rotate rho : rho_ij = \sum_k \sum_nm conjg(U_ni) * rho_wann_opt_nm * U_mj
     DO ir = 1, dfftp%nnr
       w_temp1(1:num_wann,1:num_wann) = MATMUL(rhowann_opt(ir,1:num_wann,1:num_wann,1), unimatrx(1:num_wann,1:num_wann,ikq))
-      w_temp2(1:num_wann,1:num_wann) = MATMUL(CONJG(TRANSPOSE(unimatrx(1:num_wann,1:num_wann,ik))), w_temp1(1:num_wann,1:num_wann))
+      w_temp2(1:num_wann,1:num_wann) = MATMUL(CONJG(TRANSPOSE(unimatrx(1:num_wann,1:num_wann,ik_eff))), w_temp1(1:num_wann,1:num_wann))
       rhowann(ir,1:num_wann,1:num_wann,1) = rhowann(ir,1:num_wann,1:num_wann,1) + w_temp2(1:num_wann,1:num_wann)
     ENDDO
 
@@ -624,7 +617,7 @@ CONTAINS
         DO mband = 1, num_wann
           DO jband = 1, num_wann
             DO iband = 1, num_wann
-              CALL rotate_rho_bec (nband, mband, iband, jband, ik, ikq, uni_opt)
+              CALL rotate_rho_bec (nband, mband, iband, jband, ik_eff, ikq, uni_opt)
             ENDDO
           ENDDO
         ENDDO
@@ -633,7 +626,7 @@ CONTAINS
 
   END SUBROUTINE rotate_rho_ks
 
-  SUBROUTINE rotate_rho_bec (mband, nband, iband, jband, ik, ikq, uni_opt)
+  SUBROUTINE rotate_rho_bec (mband, nband, iband, jband, ik_eff, ikq, uni_opt)
       ! This subroutine rotates the becpsi and becphi in the Wannier Gauge
       ! It uses the unitary matrix read in read_wannier.f90
       ! The unitary matrix U are stored in unimatrx, unimatrx_opt (if disentangle).
@@ -654,7 +647,7 @@ CONTAINS
       IMPLICIT NONE
       
       INTEGER :: ikb , jkb, jh, ih, is, ia
-      INTEGER, INTENT(IN) :: ik , ikq 
+      INTEGER, INTENT(IN) :: ik_eff , ikq 
       INTEGER :: n_orb, nt
       LOGICAL :: uni_opt
       COMPLEX(DP) :: u_aux, cu_aux
@@ -663,10 +656,10 @@ CONTAINS
       
       IF (uni_opt) THEN 
         u_aux = unimatrx_opt(nband, jband, ikq)
-        cu_aux = conjg(unimatrx_opt(mband, iband, ik))
+        cu_aux = conjg(unimatrx_opt(mband, iband, ik_eff))
       ELSE
         u_aux = unimatrx(nband, jband, ikq)
-        cu_aux = conjg(unimatrx(mband, iband, ik))
+        cu_aux = conjg(unimatrx(mband, iband, ik_eff))
       ENDIF
       
       !KCW treat one spin channel at a time
@@ -730,6 +723,8 @@ CONTAINS
 
       
       COMPLEX(DP), INTENT(IN) :: becphi_m(:), becpsi_n(:)
+      ! need to pass becphi and becpsi in KS indexes, at k and k+q points
+      ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
       INTEGER  :: ia, nt, ir, irb, ih, jh, mbia
       INTEGER  :: ikb, jkb
       COMPLEX(DP) :: aug_charge(dfftp%nnr)
@@ -750,15 +745,21 @@ CONTAINS
         !
         DO ih = 1, nh(nt)
           ikb = ofsbeta(ia) + ih
-            DO jh = 1, nh(nt)  
+            DO jh = ih, nh(nt)  
               jkb = ofsbeta(ia) + jh
-              DO ir = 1, mbia
-                  irb = tabp(ia)%box(ir)
-                  aug_charge(irb) = aug_charge(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
-                  rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
-                  ! need to pass becphi and becpsi in KS indexes, at k and k+q points
-                  ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
-              ENDDO
+              IF (jh == ih) THEN 
+                DO ir = 1, mbia
+                    irb = tabp(ia)%box(ir)
+                    !aug_charge(irb) = aug_charge(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
+                    rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
+                ENDDO
+              ELSE  
+                  DO ir = 1, mbia
+                      ! Q is symmetric respect to ih and jh
+                      rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
+                      rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(jkb))*becpsi_n(ikb)
+                  ENDDO
+              ENDIF
             ENDDO
         ENDDO
       ENDDO
@@ -940,6 +941,21 @@ CONTAINS
     CALL qpointlist(dfftp, tabp) 
 
   END SUBROUTINE allocate_bec_var
+
+  FUNCTION spin_index(is) 
+  !! spin index for up-up / down-down -> 1 
+  !! spin index for up-down /down-up  -> 2
+  USE control_kcw,     ONLY : spin_component
+  IMPLICIT NONE
+  INTEGER    :: is 
+  INTEGER    :: spin_index 
+
+  IF( is .eq. spin_component ) THEN 
+    spin_index = 1
+  ELSE 
+    spin_index = 2 
+  END IF
+END FUNCTION
 
 END MODULE two_body_int
 

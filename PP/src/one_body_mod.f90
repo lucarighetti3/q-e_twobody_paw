@@ -3,91 +3,206 @@ MODULE one_body_int
     IMPLICIT NONE
 
     COMPLEX (DP), ALLOCATABLE:: h_one_body(:,:)
+    COMPLEX (DP), ALLOCATABLE:: v_hxc(:,:)
+
 CONTAINS  
 
-    SUBROUTINE compute_one_body_matrix()
+    SUBROUTINE compute_one_body_matrix(num_bands)
         ! Compute one-body integral matrix elements in wannier basis 
-        USE kinds, ONLY : DP
-        USE wvfct, ONLY : npw, nbnd, et 
-        USE control_kcw, ONLY : num_wann, unimatrx, unimatrx_opt
-
-
+        USE kinds,          ONLY : DP
+        USE wvfct,          ONLY : npw, nbnd, et 
+        USE klist,          ONLY : nkstot, wk, nks
+        USE lsda_mod,       ONLY : isk, current_spin, lsda, nspin
+        USE control_kcw,    ONLY : num_wann, unimatrx, unimatrx_opt, has_disentangle. &
+                                   nkstot_eff, spin_component
+        USE mp,             ONLY : mp_sum
+        USE mp_pools,       ONLY : inter_pool_comm
+ 
 
         IMPLICIT NONE
-        INTEGER, INTENT(IN) :: n_orb
-        INTEGER :: i,j
-        COMPLEX(DP), ALLOCATABLE :: pp(:,:,:)
 
-        !CHANGE allocate the one-body Hamiltonian matrix in main program (two_body.f90)
-        ALLOCATE(h_one_body(n_orb,n_orb))
+        INTEGER, INTENT(IN) :: num_bands
+        INTEGER :: i, j, n, ik
+        INTEGER :: dim_ks
+        COMPLEX(DP), ALLOCATABLE :: u_tmp(:,:), u_total(:,:)
+        INTEGER, EXTERNAL :: global_kpoint_index
+        !! The global index of k-points
+        INTEGER :: ik_eff, global_ik
+
+        num_wann = num_bands
+        ALLOCATE(h_one_body(num_wann,num_wann))
+        ALLOCATE(v_hxc(num_wann,num_wann))
         h_one_body = (0.D0, 0.D0)
+        v_hxc = (0.D0, 0.D0)
+        ALLOCATE(u_tmp(dim_ks, num_wann))
+        ALLOCATE(u_total(dim_ks, num_wann))
 
-        ALLOCATE (pp(num_wann, num_wann, nkstot))
-        !in case unimatrx_opt = .true. we use the optimized unimatrx
-        
+        dim_ks = nbnd
+        IF ( .NOT. has_disentangle) dim_ks = num_wann
+
+        current_spin = 1 
+
         ! Compute the KS Hamiltonian matrix elements in the Wannier basis from KS eigenvalues
-        DO ik =1 ,nkstot
-            DO i = 1, num_wann
-                DO j = 1, num_wann
-                    DO n = 1, nbnd
-                    ! Here we would compute the matrix element <i|H|j>
-                    ! For demonstration, we use a simple formula involving unimatrx
-                    h_one_body(i,j) = h_one_body(i,j) + U(i,n) *cmplx(et(n,ik),0.d0,kind=DP)*conjg(U(j,n))*wk(ik)
-                    ENDDO
-                ENDDO
+        DO ik = 1, nks
+            ! With spin polarization, loop only on half k points (Wannier compute one spin at a time)
+            IF ( lsda ) current_spin = isk(ik)
+            ! This ensures that in LSDA calculations we consider only the ONE SPIN component
+            IF ( lsda .AND. current_spin /= spin_component) CYCLE
+            global_ik = global_kpoint_index (nkstot,ik)
+            ! compute the correct index of the k-point (for spin-polarized calculation)
+            ik_eff = global_ik - (spin_component -1) * nkstot_eff
+            
+            IF (ALLOCATED(unimatrx_opt) .AND. ALLOCATED(unimatrx)) THEN
+               ! First multiply by unimatrx_opt (nbnd, num_wann) by unimatrx (num_wann, num_wann)
+               CALL ZGEMM('N', 'N', dim_ks, num_wann, num_wann,(1.0_DP, 0.0_DP), &
+               unimatrx_opt(:,:,ik_eff), dim_ks, &
+               unimatrx(:,:,ik_eff), num_wann, &
+               (0.0_DP, 0.0_DP), u_total, dim_ks)
+            ELSE
+               PRINT *, "Error: No unitary matrix allocated."
+               STOP
+            END IF
+            ! Multiply by the KS eigenvalues: U_tmp(n,j) = E(n) * U(n,j)
+            DO j = 1, num_wann
+               u_tmp(:,j) = CMPLX(et(:,ik), 0.0_DP, kind=DP) * u_total(:,j)
             ENDDO
-        ENDDO
 
-        
+            ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * et * U 
+            h_one_body = h_one_body + wk(ik) * MATMUL( CONJG(TRANSPOSE(u_total)), u_tmp )
+        ENDDO
+        ! ... Sum up the results over k point in different pools
+        CALL mp_sum( h_one_body, inter_pool_comm )
+        DEALLOCATE(u_tmp)
+        DEALLOCATE(u_total)
+
 
         !Compute hartree and xc potential in wannier basis
-        CALL v_H_xc_wannier()
+        CALL v_H_xc_wann()
 
         !Compute the one-body matrix elements in the Wannier basis
 
+        h_one_body = h_one_body - v_hxc
+
+        DEALLOCATE(v_hxc)
 
     END SUBROUTINE compute_one_body_matrix
 
-    SUBROUTINE v_H_xc_wannier()
-        ! Compute hartree and xc potential in wannier basis
+    SUBROUTINE v_H_xc_wann()
+        ! Compute hartree and xc potential in Wannier basis 
         USE kinds,                 ONLY : DP
+        USE fft_base,              ONLY : dffts, dfftp
+        USE fft_interfaces,        ONLY : fft_interpolate
         USE dfunct,                ONLY : newq
+        USE klist,                 ONLY : nkstot, ngk
         USE paw_variables,         ONLY : okpaw
         USE paw_onecenter,         ONLY : PAW_potential
-        USE scf ,                  ONLY : rho, rho_core, rhog_core, v
-        USE uspp_param,            ONLY : nh
         USE uspp,                  ONLY : okvan, nkb, ijtoh, ofsbeta
         USE ions_base,             ONLY : nat, ityp
-        USE wvfct,                 ONLY : nbnd
-
+        USE wvfct,                 ONLY : nbnd, npwx
+        USE scf,                   ONLY : rho, rho_core, rhog_core, v
+        USE ener,                  ONLY : etot, hwf_energy, ehart, &
+                                          vtxc, etxc, etxcc, epaw, &
+        USE extfield,             ONLY : tefield, etotefield
+        USE ldaU,                 ONLY : eth
+        USE uspp_param,           ONLY : nh, nhm, upf
+        USE lsda_mod,             ONLY : nspin, lsda, isk, current_spin
+        USE control_kcw,          ONLY : nkstot_eff, spin_component
+        USE io_files,             ONLY : nwordwfc
+        USE units_lr,             ONLY : iuwfc
+        USE noncollin_module,     ONLY: npol
+        USE gvecs ,               ONLY: doublegrid
+                               
 
         IMPLICIT NONE
-        INTEGER :: nks, ia, nt
+        INTEGER :: ia, nt, is
+        INTEGER   :: npw
+        !! number of pw of psi, hpsi
+        REAL(DP), ALLOCATABLE :: v_smooth(:,:)
+        ! Hartree + xc potential on the smooth grid 
+        REAL(DP) :: charge  
+        REAL(DP), ALLOCATABLE :: d_paw(:,:,:)  
+         ! D: D^1_{ij} - \tilde{D}^1_{ij} (only Hxc part)
+        REAL(DP) , ALLOCATABLE :: d_us(:,:,:,:) 
+        ! the integral of V_eff and Q_{nm} 
+        COMPLEX(DP)   :: psi(npwx*npol,nbnd) 
+        !! the wavefunction
+        COMPLEX(DP)   :: v_hxc_psi(npwx*npol,nbnd)
+        !! Hamiltonian dot psi
+        COMPLEX(DP) :: v_hxc_ks(nbnd,nbnd, nkstot_eff)
 
-        nks = nbnd
+        ALLOCATE( d_us(nhm,nhm,nat,nspin) )
+        ALLOCATE( d_paw(nhm*(nhm+1)/2,nat,nspin) )
+        
+        IF (.NOT. ALLOCATED(v)) THEN
+              PRINT *, "Error: potential v not allocated in v_H_xc_wann"
+              STOP
+        END IF
+
+        IF (.NOT. ALLOCATED(rho)) THEN
+              PRINT *, "Error: density rho not allocated in v_H_xc_wann"
+              STOP
+        END IF
 
         !Pseudo wavefunction contribution to the potential
         CALL v_of_rho( rho, rho_core, rhog_core, &
                      ehart, etxc, vtxc, eth, etotefield, charge, v)
 
-        !Compute the matrix elements of the hartree and xc potential in the KS basis
+        ALLOCATE( v_smooth(dffts%nnr, nspin) )
+        IF ( doublegrid ) THEN
+            ! Interpolate v to the smooth grid, in general v is on the dense grid
+           DO is = 1, nspin
+              CALL fft_interpolate( dfftp, v%of_r(:,is), dffts, v_smooth(:,is) )
+           ENDDO
+        ELSE
+           v_smooth(:,:) = v%of_r(:,:)
+        ENDIF
 
-                     
-        !PAW contributions to the potential 
-        CALL PAW_potential(rho%bec, ddd_paw, e_paw, e_cmp)
+        !Compute V_Hxc|psi> for all k-points
+        DO ik = 1, nks
+            npw = ngk(ik)
+            IF (lsda) current_spin = isk(ik)
+            IF ( lsda .AND. current_spin /= spin_component) CYCLE
+
+            CALL get_buffer(psi, nwordwfc, iuwfc, ik )
+
+            IF (okvan .OR. okpaw) THEN
+               !! compute becphi for k <beta|phi,k> for all band and beta 
+                CALL compute_becpsi (npw, igk_k(:,ik), xk(:,ik), psi, becphi)
+            END IF
+            CALL vloc_psi_k_acc(npwx, npw, nbnd, psi, v_smooth(:,current_spin), v_hxc_psi )
+            !Multiply vloc_psi by <psi| to get matrix elements in KS basis
+            CALL ZGEMM('C', 'N', nbnd, nbnd, npw*npol, &
+            (1.0D0, 0.0D0), psi, npw*npol, &
+            v_hxc_psi, npw*npol, &
+            (0.0D0, 0.0D0), v_hxc_ks(:, :, ik), nbnd)
+        ENDDO
         
         !Integral of the potential with augmentation charges
-        CALL newq (v%of_r, deeq, .TRUE.)
+        !no vltot is added when flag is true 
+        IF (okvan) CALL newq (v%of_r, d_us, .TRUE.)
 
-        CALL add_paw (deeq, ddd_paw, becpsi, d_ks)
-
+        !PAW contributions to the potential 
+        !DO we need to symmetrize d_paw here?
+        !CALL PAW_symmetrize_ddd( ddd_paw )
+        !CALL compute_becsum()
+        IF (okpaw) CALL PAW_potential(rho%bec, d_paw )
         
-        !Rotation in the Wannier basis
-        
-    END SUBROUTINE v_H_xc_wannier
+        ! Now add the US and PAW contributions and rotate in KS basis
+        CALL add_paw (d_us, d_paw, becpsi, d_ks)
 
-    SUBROUTINE add_paw(deeq, ddd_paw, becpsi, d_ks)
-    ! Use standard BLAS/LAPACK types
+
+        !Rotate to the Wannier basis the sum of d_ks + v_hxc_ks
+
+        DEALLOCATE( d_us )
+        DEALLOCATE( d_paw )
+        DEALLOCATE( v_smooth )
+                
+    END SUBROUTINE v_H_xc_wann
+
+    SUBROUTINE add_paw(d_us, d_paw, becpsi, d_ks)
+    ! Add PAW contributions to the US non-local elements in KS basis
+    ! D_ij terms in eq.47 of Kresse et al. PRB 59, 1758 (1999)
+
     USE kinds, ONLY : DP
     USE uspp_param,            ONLY : nh
     USE uspp,                  ONLY : okvan, nkb, ijtoh, ofsbeta
@@ -95,56 +210,56 @@ CONTAINS
     USE wvfct,                 ONLY : nbnd
 
     IMPLICIT NONE
-    INTEGER :: nt, ia, 
+    INTEGER :: nt, ia, dim_ks, ijh, ih, jh
     
-    COMPLEX(DP), INTENT(IN)    :: deeq(:,:)
-    COMPLEX(DP), INTENT(IN)    :: ddd_paw(:, :)
+    COMPLEX(DP), INTENT(IN)    :: d_us(nhm,nhm,nat,nspin)
+     ! the integral of V_eff and Q_{nm}
+    COMPLEX(DP), INTENT(IN)    :: d_paw(nhm*(nhm+1)/2,nat,nspin)
+     ! D: D^1_{ij} - \tilde{D}^1_{ij} (only Hxc part)
     COMPLEX(DP), INTENT(IN)    :: becpsi(:, :) 
-    COMPLEX(DP), INTENT(INOUT) :: d_ks(:, :)  ! The result matrix
+    COMPLEX(DP), INTENT(INOUT) :: d_ks(nbnd, nbnd)  ! The result matrix
 
     COMPLEX(DP), ALLOCATABLE :: d_aux(:,:)
     COMPLEX(DP), ALLOCATABLE :: d_tot(:,:)
 
 
-    ALLOCATE(d_tot(,))
-    ALLOCATE(d_aux(,))
+    ALLOCATE(d_tot(nhm,nhm,nat,nspin))
+    !TODO check spin in d_ks
+    ALLOCATE(d_aux(nkb, nbnd))
     
+    dim_ks = nbnd
 
-    !loop over i and j to multiply by <psi|beta> the non-local part deeq and ddd_paw
+    !loop over i and j to multiply by <psi|beta> the non-local part d_us and d_paw
     DO ia = 1, nat
-        !
         nt = ityp(ia)
-        d_tot(:,:) = CMPLX(deeq(1:nh(nt),1:nh(nt),na,current_spin) + ddd_paw(1:nh(nt),1:nh(nt),na,current_spin),&
-                                0.0_dp, KIND=dp )
-          !check if it is PAW
-        !   DO ih = 1, nh(nt)
-            ! ikb = ofsbeta(ia) + ih
-            ! DO jh = 1, nh(nt)
-            !   jkb = ofsbeta(ia) + jh
-        !         d_ks(m,n) = CONJG(becpsi%k(i, mband)) *(deeq(i,j) + ddd_paw(i,j)) * becpsi%k(j, nband)
-    
-        !     ENDDO
-        !   ENDDO
-          
+        ijh=0
+        DO ih=1,nh(nt)
+           DO jh=ih,nh(nt)
+              ijh=ijh+1
+              d_tot(ih,jh, ia, 1:nspin) = d_us(ih,jh,ia,1:nspin) = d_us(ih,jh,ia,1:nspin) + &
+                                        d_paw(ijh,ia,1:nspin)
+              d_tot(jh,ih,ia,1:nspin) = d_tot(ih,jh,ia,1:nspin)
+           ENDDO
+        ENDDO        
           
     ! Multiply by <psi|beta> on both sides
     ! d_ks = conjg(<beta|psi>) d_tot <beta|psi>
     
-    ! Step A: Work = D_tot * becpsi_block
+    ! Step A: D_aux = D_tot * becpsi_block
     ! ---------------------------------------------------------
-        CALL ZGEMM('N', 'N', nh(nt), nks, nh(nt), (1.0d0, 0.0d0), &
-            d_tot, nh(nt), &              ! Matrix A 
+        CALL ZGEMM('N', 'N', nh(nt), dim_ks, nh(nt), (1.0d0, 0.0d0), &
+            d_tot(:, :, ia, current_spin), nh(nt), &              ! Matrix A 
             becpsi%k(ofsbeta(ia)+1,1), nkb, &           ! Matrix B 
             (0.0d0, 0.0d0), &
             d_aux, nkb)             ! store temporary result
 
-    ! Step B: d_ks = d_ks + becpsi_block^H * Work
+    ! Step B: d_ks = d_ks + becpsi_block^H * D_aux  
     ! ---------------------------------------------------------
-        CALL ZGEMM('C', 'N', nks, nks, nh(nt), (1.0d0, 0.0d0), &
+        CALL ZGEMM('C', 'N', dim_ks, dim_ks, nh(nt), (1.0d0, 0.0d0), &
         becpsi%k(ofsbeta(ia)+1,1), nkb, &
         d_aux, nkb, &               
         (1.0d0, 0.0d0), &
-        d_ks, nks)             ! store final result
+        d_ks, dim_ks)             ! store final result
     ENDDO
 
     ! Cleanup

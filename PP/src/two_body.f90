@@ -113,6 +113,11 @@ PROGRAM two_body
   !   CALL becpsi_init ()
   ! ENDIF
   
+  ! IF (one_body) THEN
+  !   ! Compute the one-body matrix elements in the Wannier basis
+  !   CALL compute_one_body_matrix(num_bands)
+  ! END IF
+  
   ! loop over the q-points
   DO iq = 1, nqs
     !not sure if these 2 are needed (#TODO try without)
@@ -160,10 +165,7 @@ PROGRAM two_body
   !   CLOSE(iun_vtot)
   ! END IF
   
-  IF (one_body) THEN
-    ! Compute the one-body matrix elements in the Wannier basis
-    CALL compute_one_body_matrix()
-  END IF
+  
   
   ! deallocate all
   CALL deallocate_bec_type(becpsi)
