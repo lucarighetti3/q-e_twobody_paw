@@ -59,7 +59,7 @@ CONTAINS
       ! ... local variables
       INTEGER, INTENT(IN) :: num_bands
       INTEGER :: num_wann
-      INTEGER :: np, ia, is
+      INTEGER :: nt, ia, is
       INTEGER :: lh, mh, ch, dh
       !indexes of the AE wave functions
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
@@ -73,63 +73,56 @@ CONTAINS
       weight_q = 1.D0/nqstot
       
       ! Option to speedup :Precompute rho_ik and rho_lj
-      ! allocate(rho_ik(nh(np),nh(np)), rho_lj(nh(np),nh(np)))
-      ! do lh=1,nh(np)
-      !   do mh=1,nh(np)
+      ! allocate(rho_ik(nh(nt),nh(nt)), rho_lj(nh(nt),nh(nt)))
+      ! do lh=1,nh(nt)
+      !   do mh=1,nh(nt )
       !     rho_ik(lh,mh) = rho_bec(i_wann,a_wann,lmcd0+lh,lmcd0+mh)
       !   enddo
       ! enddo
-      ! do ch=1,nh(np)
-      !   do dh=1,nh(np)
+      ! do ch=1,nh(nt)
+      !   do dh=1,nh(nt)
       !     rho_lj(ch,dh) = rho_bec(j_wann,b_wann,lmcd0+ch,lmcd0+dh)
       !   enddo
       ! enddo
 
-
-      DO np = 1, ntyp
-      ! loop over the atomic types
-        IF ( upf(np)%tpawp ) THEN
-          DO ia = 1, nat
+      DO ia = 1, nat
           ! loop over the atoms
-            IF (ityp(ia)==np) THEN
-              lmcd0 = ofsbeta(ia)
-              ! The first beta function (index in the solid) for each atom
-              ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(np)
-              !!$omp parallel do collapse(5) private(d_kb, c_kb, m_kb, l_kb) reduction(+:one_center_integral)
-              DO dh = 1, nh(np)
-                d_kb = lmcd0 + dh
-                DO ch = 1, nh(np)
-                  c_kb = lmcd0 + ch
-                  DO mh = 1, nh(np)
-                    m_kb = lmcd0 + mh
-                    DO lh = 1, nh(np)
-                      l_kb = lmcd0 + lh
-                      ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
-                      DO is= 1, nspin_mag
-                        !WRITE(stdout,*) 'kernel one center', ke(np)%k(lh,mh,ch,dh)
-                        IF (read_unitary_matrix) THEN 
-                          one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
-                                                * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
-                                                * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
-                                      !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
-                                      !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
-                        ELSE 
-                          one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(np)%k(lh,mh,ch,dh) &
-                                      * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
-                                      * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1 
-                        !
-                        END IF
-                      ENDDO
-                    ENDDO !lh
-                  ENDDO !mh
-                ENDDO !ch
-              ENDDO !dh
-              !!$omp end parallel do
-              !
-            END IF
-          ENDDO ! nat
-        END IF 
-      ENDDO ! np
+          nt = ityp(ia)
+          ! assign atomic type
+          lmcd0 = ofsbeta(ia)
+          ! The first beta function (index in the solid) for each atom
+          ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(nt)
+          !!$omp parallel do collapse(5) private(d_kb, c_kb, m_kb, l_kb) reduction(+:one_center_integral)
+          DO dh = 1, nh(nt)
+            d_kb = lmcd0 + dh
+            DO ch = 1, nh(nt)
+              c_kb = lmcd0 + ch
+              DO mh = 1, nh(nt)
+                m_kb = lmcd0 + mh
+                DO lh = 1, nh(nt)
+                  l_kb = lmcd0 + lh
+                  ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
+                  DO is= 1, nspin_mag
+                    !WRITE(stdout,*) 'kernel one center', ke(nt)%k(lh,mh,ch,dh)
+                    IF (read_unitary_matrix) THEN 
+                      one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(nt)%k(lh,mh,ch,dh) &
+                                            * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
+                                            * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
+                                  !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
+                                  !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
+                    ELSE 
+                      one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(nt)%k(lh,mh,ch,dh) &
+                                  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
+                                  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1 
+                    !
+                    END IF
+                  ENDDO
+                ENDDO !lh
+              ENDDO !mh
+            ENDDO !ch
+          ENDDO !dh
+          !!$omp end parallel do
+      ENDDO ! nat
       
 
   END SUBROUTINE one_center_int
@@ -670,8 +663,8 @@ CONTAINS
           !mbia = tabp(ia)%maxbox
           !
           nt = ityp(ia)
-          !check if it is PAW 
-          IF ( .not. upf(nt)%tpawp ) CYCLE
+          !check if it is PAW (not really needed)
+          !IF ( .not. upf(nt)%tpawp ) CYCLE
           !
           
           DO ih = 1, nh(nt)
@@ -741,7 +734,7 @@ CONTAINS
         mbia = tabp(ia)%maxbox
         IF ( mbia == 0 ) CYCLE
         nt = ityp(ia)
-        IF ( .not. upf(nt)%tvanp ) CYCLE
+        !IF ( .not. upf(nt)%tvanp ) CYCLE
         !
         DO ih = 1, nh(nt)
           ikb = ofsbeta(ia) + ih
