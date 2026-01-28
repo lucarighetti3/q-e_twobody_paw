@@ -64,8 +64,10 @@ PROGRAM two_body
   ! and setup all the PW and KCW variables needed for the calculation
 
   ALLOCATE(band_indexes(num_bands))
-  band_indexes = (/ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10/)
-  ! allow this to be specified in the input file
+  DO i = 1, num_bands
+    band_indexes(i) = i
+  END DO
+  ! TODO: allow this to be specified in the input file
 
   !non collinear not implemented yet
   nrho = 1
@@ -168,12 +170,15 @@ PROGRAM two_body
   
   
   ! deallocate all
-  CALL deallocate_bec_type(becpsi)
-  CALL deallocate_bec_type(becphi)
+  IF (okpaw .OR. okvan) THEN
+    CALL deallocate_bec_type(becpsi)
+    CALL deallocate_bec_type(becphi)
+  END IF
   DEALLOCATE(rhowann)
   !DEALLOCATE(rho_bec)
   IF (ALLOCATED(rhowann_opt)) DEALLOCATE(rhowann_opt)
-  !DEALLOCATE(rho_bec_opt)
+  IF (ALLOCATED(rho_bec)) DEALLOCATE(rho_bec)
+  IF (ALLOCATED(rho_bec_opt)) DEALLOCATE(rho_bec_opt)
 
   CALL write_coulomb(Vintegral, total_integral, num_bands)
 

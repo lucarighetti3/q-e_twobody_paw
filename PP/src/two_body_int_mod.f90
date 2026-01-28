@@ -65,9 +65,6 @@ CONTAINS
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
       REAL(DP) :: weight_q
 
-      ! ! compute the integral of the all-electron wfns = K_ijlk : Eq. 33 Ref. 1 
-      ! CALL PAW_init_fock_kernel() 
-
       num_wann = num_bands
       one_center_integral = ZERO
       weight_q = 1.D0/nqstot
@@ -88,7 +85,8 @@ CONTAINS
       DO ia = 1, nat
           ! loop over the atoms
           nt = ityp(ia)
-          ! assign atomic type
+          ! Skip non-PAW atoms
+          IF ( .NOT. upf(nt)%tpawp ) CYCLE
           lmcd0 = ofsbeta(ia)
           ! The first beta function (index in the solid) for each atom
           ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(nt)
@@ -159,43 +157,39 @@ CONTAINS
       IMPLICIT NONE
       INTEGER, INTENT(IN) :: iq 
       !! index of q points in the BZ, 
-      INTEGER :: nqs
-      !! nqs: total number of q points 
-      COMPLEX(DP)                  :: IMAG = (0.D0,1.D0)
       INTEGER, INTENT(IN)          :: i_wann, j_wann, a_wann, b_wann
-      !indexes of wannier function
-      !
+      !! indexes of wannier function
       INTEGER, INTENT(IN) :: num_bands
       REAL(DP)       :: weight_q 
-      INTEGER                      :: ip
-      ! index of nrho to loop over
-      
-      COMPLEX(DP)               :: aux(dfftp%nnr)
-      ! ... auxiliary vectors
-      !quantities needed for computing bare_pot for (rho_bj)*
+      INTEGER        :: ip
+      !! index of nrho to loop over
+      INTEGER        :: is
+      !! spin index
       !
-      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_ia_wann(:,:), rhog_bj_wann(:,:)
-      ! ... periodic part of wannier density in G-space
+      COMPLEX(DP)    :: aux(dfftp%nnr)
+      !! auxiliary vector for FFT
+      !
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_ia_wann(:,:)
+      !! periodic part of wannier density in G-space
+      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_bj_wann(:,:)
+      !! periodic part of wannier density in G-space
       COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg(:,:)
-      ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space
+      !! perturbing potential [f_hxc(r,r') x wann(r')] in G-space
       COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg_(:,:)
-      ! ... perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
+      !! perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
       COMPLEX(DP), ALLOCATABLE, SAVE :: vh_rhog(:)
-      ! ... Hartree perturbing potential [f_h(r,r') x wann(r')] in G-space
+      !! Hartree perturbing potential [f_h(r,r') x wann(r')] in G-space
       COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr(:,:)
-      ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space
+      !! perturbing potential [f_hxc(r,r') x wann(r')] in r-space
       COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr_(:,:)
-      ! ... perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
+      !! perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
       COMPLEX(DP), ALLOCATABLE, SAVE :: rhog(:,:)
-      ! ... periodic part of wannier density in r-space
+      !! periodic part of wannier density in r-space (unused but kept for bare_pot interface)
       COMPLEX(DP), ALLOCATABLE, SAVE :: rhor(:,:)
+      !! wannier density in r-space
       LOGICAL, SAVE :: pw_buffers_allocated = .FALSE.
-      INTEGER                      :: is
-      !INTEGER                      :: spin_index
-!
-      COMPLEX(DP) , INTENT(OUT)    :: pw_integral(:)
-      COMPLEX(DP) :: psi(dfftp%nnr)
-      INTEGER :: ir
+      !
+      COMPLEX(DP), INTENT(OUT) :: pw_integral(:)
       
       !nrho=1
       ip=1
@@ -297,7 +291,6 @@ CONTAINS
       !! index of q points in the BZ,
       LOGICAL    :: exst, exst_mem
       INTEGER, INTENT(IN) :: num_bands
-      INTEGER   :: nqs
       REAL(DP) :: xq(3)
       INTEGER   :: lrwfc
       INTEGER :: igk_k_all(npwx,nkstot), ngk_all(nkstot) 
@@ -514,6 +507,7 @@ CONTAINS
     !
     ! ... Sum up the results over k point in different pools
     CALL mp_sum( rhowann, inter_pool_comm )
+    IF (ALLOCATED(rho_bec)) CALL mp_sum( rho_bec, inter_pool_comm )
     !
     CALL stop_clock ('rho_of_q')
     CALL print_clock ('rho_of_q')
@@ -550,7 +544,6 @@ CONTAINS
     INTEGER :: nband, mband 
     INTEGER :: iband, jband
     LOGICAL :: uni_opt
-    COMPLEX(DP) :: rho_aux(dfftp%nnr)
     COMPLEX(DP) :: u_aux
     ! Persistent work arrays to avoid per-call allocate/deallocate
     COMPLEX(DP), ALLOCATABLE, SAVE :: w_temp1(:,:), w_temp2(:,:)
@@ -639,13 +632,13 @@ CONTAINS
 
       IMPLICIT NONE
       
-      INTEGER :: ikb , jkb, jh, ih, is, ia
-      INTEGER, INTENT(IN) :: ik_eff , ikq 
-      INTEGER :: n_orb, nt
-      LOGICAL :: uni_opt
+      INTEGER :: ikb, jkb, jh, ih, ia
+      INTEGER, INTENT(IN) :: ik_eff, ikq 
+      INTEGER :: nt
+      LOGICAL, INTENT(IN) :: uni_opt
       COMPLEX(DP) :: u_aux, cu_aux
       
-      INTEGER, INTENT(IN) :: nband , mband , iband , jband 
+      INTEGER, INTENT(IN) :: nband, mband, iband, jband 
       
       IF (uni_opt) THEN 
         u_aux = unimatrx_opt(nband, jband, ikq)
@@ -660,13 +653,10 @@ CONTAINS
          !
       DO ia = 1, nat
           !
-          !mbia = tabp(ia)%maxbox
-          !
           nt = ityp(ia)
-          !check if it is PAW (not really needed)
-          !IF ( .not. upf(nt)%tpawp ) CYCLE
+          ! Skip non-PAW atoms
+          IF ( .NOT. upf(nt)%tpawp ) CYCLE
           !
-          
           DO ih = 1, nh(nt)
             ikb = ofsbeta(ia) + ih
             DO jh = 1, nh(nt)
@@ -720,10 +710,7 @@ CONTAINS
       ! becphi = <beta_i|phi_n> and becpsi = <beta_j|psi_m>
       INTEGER  :: ia, nt, ir, irb, ih, jh, mbia
       INTEGER  :: ikb, jkb
-      COMPLEX(DP) :: aug_charge(dfftp%nnr)
       
-      aug_charge= ZERO
-
       !IF ( .not. okvan .and. .not. okpaw ) RETURN
       !
       CALL start_clock( 'addusdens' )
@@ -734,25 +721,22 @@ CONTAINS
         mbia = tabp(ia)%maxbox
         IF ( mbia == 0 ) CYCLE
         nt = ityp(ia)
-        !IF ( .not. upf(nt)%tvanp ) CYCLE
+        IF ( .NOT. upf(nt)%tvanp ) CYCLE
         !
         DO ih = 1, nh(nt)
           ikb = ofsbeta(ia) + ih
             DO jh = ih, nh(nt)  
               jkb = ofsbeta(ia) + jh
-              IF (jh == ih) THEN 
-                DO ir = 1, mbia
-                    irb = tabp(ia)%box(ir)
-                    !aug_charge(irb) = aug_charge(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
-                    rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
-                ENDDO
-              ELSE  
-                  DO ir = 1, mbia
-                      ! Q is symmetric respect to ih and jh
+              DO ir = 1, mbia
+                  irb = tabp(ia)%box(ir)
+                  IF (jh == ih) THEN 
+                      rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
+                  ELSE  
+                      ! Q is symmetric with respect to ih and jh
                       rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(ikb))*becpsi_n(jkb)
                       rho(irb) = rho(irb) + tabp(ia)%qr(ir,ijtoh(ih,jh,nt)) *CONJG(becphi_m(jkb))*becpsi_n(ikb)
-                  ENDDO
-              ENDIF
+                  ENDIF
+              ENDDO
             ENDDO
         ENDDO
       ENDDO
