@@ -127,7 +127,6 @@ PROGRAM two_body
     CALL kcw_allocate_q ( ) 
     
     CALL build_rhowann(iq, num_bands)
-    IF (ALLOCATED(rho_ks)) DEALLOCATE(rho_ks)
     !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
 
      WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
