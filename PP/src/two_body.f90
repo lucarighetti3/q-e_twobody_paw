@@ -32,7 +32,8 @@ PROGRAM two_body
   USE lsda_mod,           ONLY : nspin
   USE two_body_int,       ONLY : one_center_int, pw_int, build_rhowann, rhowann, write_coulomb, &
                                  becpsi_init, allocate_bec_var, becpsi, becphi, rho_bec, rho_ks, &
-                                 rhowann_opt
+                                 rhowann_opt, allocate_pw_vars, calc_potential_jb, calc_rhog_ia, integrate_pw
+  USE one_body_int,      ONLY : compute_one_body_matrix, write_one_body
   
   IMPLICIT NONE
   !TYPE(bec_type) :: becpsi  
@@ -40,7 +41,6 @@ PROGRAM two_body
   LOGICAL :: do_band, setup_pw
   LOGICAL :: one_body
   !If true compute also the one-body matrix elements in the wannier basis
-  !TODO read it from input file
 
   COMPLEX(DP):: one_center_integral(2), pw_integral(2)
   INTEGER, ALLOCATABLE :: band_indexes(:)
@@ -49,7 +49,6 @@ PROGRAM two_body
   COMPLEX(DP), ALLOCATABLE:: total_integral(:,:,:,:,:), Vintegral(:,:,:,:,:)
   
   setup_pw = .FALSE.
-  one_body = .TRUE.
   ! initialise environment
   !
 #if defined(__MPI)
@@ -57,9 +56,9 @@ PROGRAM two_body
 #endif
   !
   CALL environment_start ( 'TWO_BODY_INT' )
- 
+
   !
-  CALL setup_two_body(num_bands)
+  CALL setup_two_body(num_bands, one_body)
   ! read the variables from the input file
   ! and setup all the PW and KCW variables needed for the calculation
 
@@ -87,6 +86,8 @@ PROGRAM two_body
     CALL allocate_bec_var (num_bands)
   ENDIF
 
+  CALL allocate_pw_vars()
+
   IF (okpaw) THEN 
     ! compute the integral of the all-electron wfns = K_ijlk : Eq. 33 Ref. 1 
     CALL PAW_init_fock_kernel() 
@@ -104,6 +105,9 @@ PROGRAM two_body
   ALLOCATE(Vintegral(2,num_bands,num_bands,num_bands,num_bands))  
   total_integral = CMPLX(0.D0, 0.D0, kind=DP)
   Vintegral = CMPLX(0.D0, 0.D0, kind=DP)
+  
+  ! Initialize one_center_integral for non-PAW cases safely
+  one_center_integral = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqstot = nkstot_eff
   nqs = nqstot
@@ -115,10 +119,13 @@ PROGRAM two_body
   !   CALL becpsi_init ()
   ! ENDIF
   
-  ! IF (one_body) THEN
-  !   ! Compute the one-body matrix elements in the Wannier basis
-  !   CALL compute_one_body_matrix(num_bands)
-  ! END IF
+  IF (one_body) THEN
+    ! Compute the one-body matrix elements in the Wannier basis
+    CALL compute_one_body_matrix(num_bands)
+    CALL write_one_body(num_bands)
+  END IF
+
+
   
   ! loop over the q-points
   DO iq = 1, nqs
@@ -129,14 +136,20 @@ PROGRAM two_body
     CALL build_rhowann(iq, num_bands)
     !WRITE(stdout,*) 'iq=', iq, 'sum_rhowann=', SUM([(SUM(rhowann(:, i, i, :)), i=1,num_bands)])
 
-     WRITE(stdout, '(5x,A,I4,A,I4,I4,I4,I4)') 'computing 4 indexes integral for q=', iq !' band_indexes=', i_bnd, j_bnd, a_bnd, b_bnd
+     WRITE(stdout, '(5x,A,I4,A,I4)') 'computing 4 indexes integral for q=', iq 
     ! loop over the band indexes 
+    ! Reordered loops for performance: b,j first to reuse potential (requires O(N^2) potential calcs vs O(N^4))
     DO b_ind = 1, num_bands
       b_bnd = band_indexes(b_ind)
-      DO a_ind = 1, num_bands
-        a_bnd = band_indexes(a_ind)
-        DO j_ind = 1, num_bands
-          j_bnd = band_indexes(j_ind)
+      DO j_ind = 1, num_bands
+        j_bnd = band_indexes(j_ind)
+        
+        ! Precompute potential for pair (j,b)
+        ! This involves FFT and bare_pot kernel application
+        CALL calc_potential_jb(iq, j_bnd, b_bnd)
+
+        DO a_ind = 1, num_bands
+          a_bnd = band_indexes(a_ind)
           DO i_ind = 1, num_bands
             i_bnd = band_indexes(i_ind)
             
@@ -144,10 +157,12 @@ PROGRAM two_body
             IF (okpaw) THEN
               CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, one_center_integral)
             ENDIF 
-            !WRITE (stdout, '(5x,A, 2ES24.16)') 'one_center_integral=', one_center_integral(1) 
             
             ! compute the plane wave integral of the two-body system 
-            CALL pw_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, num_bands, pw_integral)
+            ! 1. Density for (i,a) - involves FFT
+            CALL calc_rhog_ia(i_bnd, a_bnd)
+            ! 2. Integrate using precomputed potential
+            CALL integrate_pw(pw_integral)
 
              ! compute the total integral of the two-body system by adding the one center and the plane wave integral
             Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
@@ -160,13 +175,7 @@ PROGRAM two_body
     END DO
     CALL kcw_deallocate_q ()
   END DO
-
-  ! IF (ionode) THEN
-  !   CLOSE(iun_vpw)
-  !   CLOSE(iun_vtot)
-  ! END IF
-  
-  
+ 
   
   ! deallocate all
   IF (okpaw .OR. okvan) THEN
@@ -177,7 +186,6 @@ PROGRAM two_body
   !DEALLOCATE(rho_bec)
   IF (ALLOCATED(rhowann_opt)) DEALLOCATE(rhowann_opt)
   IF (ALLOCATED(rho_bec)) DEALLOCATE(rho_bec)
-  IF (ALLOCATED(rho_bec_opt)) DEALLOCATE(rho_bec_opt)
 
   CALL write_coulomb(Vintegral, total_integral, num_bands)
 
@@ -196,7 +204,7 @@ PROGRAM two_body
 END PROGRAM two_body
 
 
-SUBROUTINE setup_two_body(num_bands)
+SUBROUTINE setup_two_body(num_bands, one_body)
   ! This subroutine initializes and read the variables used in the program
   !It also opens the wfn buffer 
   ! It is called at the beginning of the program
@@ -227,6 +235,7 @@ USE command_line_options, ONLY : nband_, ntg_
   IMPLICIT NONE 
   
   INTEGER, INTENT(OUT) :: num_bands
+  LOGICAL, INTENT(OUT) :: one_body
   CHARACTER(LEN=256), EXTERNAL :: trimcheck
   INTEGER             :: ios, iq,ik 
   CHARACTER (LEN=256) :: outdir
@@ -240,7 +249,8 @@ USE command_line_options, ONLY : nband_, ntg_
   ! define namelist, which contains the input from file
   NAMELIST / two_body_int / outdir, prefix, num_bands, read_unitary_matrix, &
                             kcw_iverbosity,l_vcut, assume_isolated, spin_component, & 
-                            mp1, mp2, mp3, lrpa, io_sp, io_real_space, irr_bz, use_wct, get_coulomb
+                            mp1, mp2, mp3, lrpa, io_sp, io_real_space, irr_bz, use_wct, get_coulomb, &
+                            one_body
 
   NAMELIST / wannier /  num_wann_occ, num_wann_emp, have_empty, has_disentangle, &
                             seedname, check_ks, l_unique_manifold
@@ -297,6 +307,7 @@ USE command_line_options, ONLY : nband_, ntg_
   num_wann_emp        = 0
   check_ks            = .FALSE.
   l_unique_manifold   = .TRUE.
+  one_body            = .TRUE.
 
   !
   !
@@ -346,6 +357,7 @@ USE command_line_options, ONLY : nband_, ntg_
   CALL mp_bcast( has_disentangle, ionode_id, intra_image_comm )
   CALL mp_bcast( l_unique_manifold, ionode_id, intra_image_comm )
   CALL mp_bcast( check_ks, ionode_id, intra_image_comm )
+  CALL mp_bcast( one_body, ionode_id, intra_image_comm )
   !
 
   

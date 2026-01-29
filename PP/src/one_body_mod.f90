@@ -8,34 +8,40 @@ MODULE one_body_int
 
 CONTAINS  
 
+
     SUBROUTINE compute_one_body_matrix(num_bands)
         ! Compute one-body integral matrix elements in wannier basis 
         USE kinds,          ONLY : DP
         USE wvfct,          ONLY : npw, nbnd, et 
         USE klist,          ONLY : nkstot, wk, nks
-        USE lsda_mod,       ONLY : isk, current_spin, lsda, nspin
+        USE lsda_mod,       ONLY : isk, current_spin, lsda
         USE control_kcw,    ONLY : num_wann, unimatrx, unimatrx_opt, has_disentangle, &
                                    nkstot_eff, spin_component
         USE mp,             ONLY : mp_sum
         USE mp_pools,       ONLY : inter_pool_comm
  
-
         IMPLICIT NONE
 
         INTEGER, INTENT(IN) :: num_bands
-        INTEGER :: j, ik
-        INTEGER :: dim_ks
+        INTEGER :: j, ik, dim_ks
         COMPLEX(DP), ALLOCATABLE :: u_tmp(:,:)
         INTEGER, EXTERNAL :: global_kpoint_index
-        !! The global index of k-points
         INTEGER :: ik_eff, global_ik
 
         num_wann = num_bands
+        
+        ! Allocate module-level arrays
+        IF (ALLOCATED(h_one_body)) DEALLOCATE(h_one_body)
+        IF (ALLOCATED(v_hxc)) DEALLOCATE(v_hxc)
+        
         ALLOCATE(h_one_body(num_wann,num_wann))
         ALLOCATE(v_hxc(num_wann,num_wann))
         h_one_body = (0.D0, 0.D0)
         v_hxc = (0.D0, 0.D0)
+        
         ALLOCATE(u_tmp(nbnd, num_wann))
+        
+        IF (ALLOCATED(u_total)) DEALLOCATE(u_total)
         ALLOCATE(u_total(nbnd, num_wann, nkstot_eff))
 
         dim_ks = nbnd
@@ -50,35 +56,44 @@ CONTAINS
             ! This ensures that in LSDA calculations we consider only the ONE SPIN component
             IF ( lsda .AND. current_spin /= spin_component) CYCLE
             global_ik = global_kpoint_index (nkstot,ik)
-            ! compute the correct index of the k-point (for spin-polarized calculation)
+            
+            ! Compute the correct index of the k-point (for spin-polarized calculation)
             ik_eff = global_ik - (spin_component -1) * nkstot_eff
             
             IF (ALLOCATED(unimatrx_opt) .AND. ALLOCATED(unimatrx)) THEN
-               ! First multiply by unimatrx_opt (nbnd, num_wann) by unimatrx (num_wann, num_wann)
+               ! Compute total rotation matrix: U_total = U_opt * U_wann
+               ! unimatrx_opt (nbnd, num_wann) * unimatrx (num_wann, num_wann)
                CALL ZGEMM('N', 'N', dim_ks, num_wann, num_wann,(1.0_DP, 0.0_DP), &
                unimatrx_opt(:,:,ik_eff), dim_ks, &
                unimatrx(:,:,ik_eff), num_wann, &
                (0.0_DP, 0.0_DP), u_total(:,:,ik_eff), dim_ks)
             ELSE
-               PRINT *, "Error: No unitary matrix allocated."
-               STOP
+               CALL errore('compute_one_body_matrix', 'No unitary matrix allocated', 1)
             END IF
+            
             ! Multiply by the KS eigenvalues: U_tmp(n,j) = E(n) * U(n,j)
+            ! This scales the rotation matrix by the energies
             DO j = 1, num_wann
                u_tmp(:,j) = CMPLX(et(:,ik), 0.0_DP, kind=DP) * u_total(:,j,ik_eff)
             ENDDO
 
-            ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * et * U 
-            h_one_body = h_one_body + wk(ik) * MATMUL( CONJG(TRANSPOSE(u_total(:,:,ik_eff))), u_tmp )
+            ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * (E * U)
+            ! H_ks_ij = \sum_k w_k \sum_n U^*_{ni} E_n U_nj
+            CALL ZGEMM('C', 'N', num_wann, num_wann, nbnd, CMPLX(wk(ik), 0.0_DP, kind=DP), &
+                       u_total(:,:,ik_eff), nbnd, &
+                       u_tmp, nbnd, &
+                       (1.0_DP, 0.0_DP), h_one_body, num_wann)
         ENDDO
-        ! ... Sum up the results over k point in different pools
+        
+        ! Sum up the results over k point in different pools
         CALL mp_sum( h_one_body, inter_pool_comm )
         DEALLOCATE(u_tmp)
 
-        !Compute hartree and xc potential in wannier basis
+        ! Compute hartree and xc potential in wannier basis
         CALL v_H_xc_wann()
 
-        !Compute the final one-body matrix elements in the Wannier basis
+        ! Subtract V_Hxc to get the one-body Hamiltonian (Kinetic + V_local_psp)
+        ! H_0 = H_KS - V_Hxc
         h_one_body = h_one_body - v_hxc
 
         DEALLOCATE(v_hxc)
@@ -144,12 +159,12 @@ CONTAINS
         ALLOCATE( tmp_rot(nbnd, num_wann) )
         ALLOCATE( tmp_res(num_wann, num_wann) )
         
-        IF (.NOT. ALLOCATED(v)) THEN
+        IF (.NOT. ALLOCATED(v%of_r)) THEN
               PRINT *, "Error: potential v not allocated in v_H_xc_wann"
               STOP
         END IF
 
-        IF (.NOT. ALLOCATED(rho)) THEN
+        IF (.NOT. ALLOCATED(rho%of_r)) THEN
               PRINT *, "Error: density rho not allocated in v_H_xc_wann"
               STOP
         END IF
@@ -315,5 +330,40 @@ CONTAINS
     DEALLOCATE(d_tot)
 
     END SUBROUTINE add_paw
+
+    SUBROUTINE write_one_body(num_bands)
+    USE kinds,                ONLY : DP
+    USE io_global,            ONLY : ionode
+    !
+    IMPLICIT NONE
+    !
+    INTEGER              ::    iun_onebody
+    INTEGER, INTENT(IN)  ::    num_bands
+    CHARACTER(len=1024)  ::    filename  
+    INTEGER              ::    i_bnd, j_bnd
+    
+    !
+    ! Only ionode writes the output file
+    IF (.NOT. ionode) RETURN
+    !
+    filename = 'H_one_body.txt'
+    iun_onebody = 239 
+    OPEN (iun_onebody, file = filename)
+    !
+    ! Write header with number of bands
+    WRITE(iun_onebody, '(A, I5)') '# One-body matrix elements h_ij, num_bands = ', num_bands
+    WRITE(iun_onebody, '(A)') '# i_bnd  j_bnd       Re(h_ij)              Im(h_ij)'
+    !
+    ! Write the h_one_body matrix elements
+    DO j_bnd = 1, num_bands
+      DO i_bnd = 1, num_bands
+        WRITE(iun_onebody, '(2I5, 3X, 2ES24.16)') i_bnd, j_bnd, &
+              REAL(h_one_body(i_bnd, j_bnd)), AIMAG(h_one_body(i_bnd, j_bnd)) 
+      END DO ! i_bnd
+    END DO ! j_bnd
+    !
+    CLOSE(iun_onebody)
+    !
+  END SUBROUTINE write_one_body
 
 END MODULE one_body_int

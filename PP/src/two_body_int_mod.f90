@@ -18,6 +18,15 @@ MODULE two_body_int
   COMPLEX(DP), ALLOCATABLE :: rho_bec_opt(:, :, :, :)
   TYPE(bec_type) :: becpsi, becphi
 
+  ! PW integration buffers (moved to module scope for reuse)
+  COMPLEX(DP), ALLOCATABLE :: rhog_ia_wann(:,:)
+  COMPLEX(DP), ALLOCATABLE :: rhog_bj_wann(:,:)
+  COMPLEX(DP), ALLOCATABLE :: delta_vg(:,:), delta_vg_(:,:)
+  COMPLEX(DP), ALLOCATABLE :: vh_rhog(:)
+  COMPLEX(DP), ALLOCATABLE :: delta_vr(:,:), delta_vr_(:,:)
+  COMPLEX(DP), ALLOCATABLE :: rhor(:,:) 
+  COMPLEX(DP), ALLOCATABLE :: aux(:)
+
 CONTAINS
   ! Procedures and functions go here
   ! Copyright (C) 2001-2021 Quantum ESPRESSO group
@@ -29,19 +38,15 @@ CONTAINS
     
   SUBROUTINE one_center_int(iq, i_wann, j_wann, a_wann, b_wann, num_bands,one_center_integral)
       ! This subroutine calculates the one-center integral of the two-body system
-      ! We calculate it in the KS or WF basis? 
+      ! It can be calculated both in the KS or WF basis 
 
       USE ions_base,          ONLY : nat, ityp, ntyp => nsp
-      !! ityp( i ) : the type of i-th atom in stdin, nsp  : number of species
       USE uspp_param,         ONLY : nh, upf 
-      !! nh: number of beta functions, with angular parts, per atomic type, upf : structure contains all info on atomic pseudopotential parameters
       USE uspp,               ONLY : nkb, ofsbeta  
-      !! nkb: total number of beta functions, with struct.fact., ! ofsbeta: first beta (index in the solid) for each atom 
       USE becmod,             ONLY : bec_type
       USE io_global,          ONLY : stdout, ionode, ionode_id
       USE paw_variables,      ONLY : okpaw
       USE paw_exx,            ONLY : PAW_init_fock_kernel, ke, PAW_rho_lm_ij
-      !USE paw_onecenter,      ONLY: PAW_h_potential
       USE noncollin_module,     ONLY : nspin_mag
       USE control_kcw,            ONLY : nqstot, read_unitary_matrix
 
@@ -50,43 +55,30 @@ CONTAINS
 
       INTEGER, INTENT(IN) :: iq
       INTEGER, INTENT(IN) :: i_wann, j_wann, a_wann, b_wann
-      !! band indexes
-      !TYPE(bec_type) :: becpsi 
-      !! \(\langle\beta|\phi\rangle\)
-      
       COMPLEX(DP), INTENT(OUT):: one_center_integral (:)
 
-      ! ... local variables
       INTEGER, INTENT(IN) :: num_bands
       INTEGER :: num_wann
       INTEGER :: nt, ia, is
       INTEGER :: lh, mh, ch, dh
-      !indexes of the AE wave functions
       INTEGER :: l_kb, m_kb, c_kb, d_kb, lmcd0
-      REAL(DP) :: weight_q
+      REAL(DP) :: weight_q, prefactor
 
       num_wann = num_bands
       one_center_integral = ZERO
       weight_q = 1.D0/nqstot
+      prefactor = 0.5_dp * weight_q
       
       ! Option to speedup :Precompute rho_ik and rho_lj
-      ! allocate(rho_ik(nh(nt),nh(nt)), rho_lj(nh(nt),nh(nt)))
-      ! do lh=1,nh(nt)
-      !   do mh=1,nh(nt )
       !     rho_ik(lh,mh) = rho_bec(i_wann,a_wann,lmcd0+lh,lmcd0+mh)
-      !   enddo
-      ! enddo
-      ! do ch=1,nh(nt)
-      !   do dh=1,nh(nt)
       !     rho_lj(ch,dh) = rho_bec(j_wann,b_wann,lmcd0+ch,lmcd0+dh)
-      !   enddo
-      ! enddo
-
+      
       DO ia = 1, nat
           ! loop over the atoms
           nt = ityp(ia)
           ! Skip non-PAW atoms
           IF ( .NOT. upf(nt)%tpawp ) CYCLE
+          
           lmcd0 = ofsbeta(ia)
           ! The first beta function (index in the solid) for each atom
           ! is stored in ofsbeta(na) and the number of beta functions for each atom is stored in nh(nt)
@@ -101,18 +93,14 @@ CONTAINS
                   l_kb = lmcd0 + lh
                   ! Eq. 32 and 42 Ref. 1  (here I rename the indexes: K_ijlk --> K_lmcd, see Overleaf):
                   DO is= 1, nspin_mag
-                    !WRITE(stdout,*) 'kernel one center', ke(nt)%k(lh,mh,ch,dh)
                     IF (read_unitary_matrix) THEN 
-                      one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(nt)%k(lh,mh,ch,dh) &
+                      one_center_integral(is) = one_center_integral(is) + prefactor * ke(nt)%k(lh,mh,ch,dh) &
                                             * rho_bec(i_wann, a_wann, l_kb, m_kb ) & !\rho_ik eq. 31 ref. 1
                                             * rho_bec(j_wann, b_wann, c_kb, d_kb )   !\rho_lj eq. 31 ref. 1
-                                  !  * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
-                                  !  * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1
                     ELSE 
-                      one_center_integral(is) = one_center_integral(is) + 0.5_dp * weight_q * ke(nt)%k(lh,mh,ch,dh) &
+                      one_center_integral(is) = one_center_integral(is) + prefactor * ke(nt)%k(lh,mh,ch,dh) &
                                   * CONJG(becphi%k(l_kb,i_wann)) * becpsi%k(m_kb,a_wann) & ! \rho_ik eq. 31 ref. 1
                                   * CONJG(becphi%k(c_kb,j_wann)) * becpsi%k(d_kb,b_wann)   ! \rho_lj eq. 31 ref. 1 
-                    !
                     END IF
                   ENDDO
                 ENDDO !lh
@@ -124,141 +112,122 @@ CONTAINS
       
 
   END SUBROUTINE one_center_int
+      
   
-  
-  SUBROUTINE pw_int(iq, i_wann, j_wann, a_wann, b_wann, num_bands, pw_integral)     
-      ! This subroutine calculates the plane wave integral with 4 wfs 
-      ! We calculate it in the WF basis at R=0 (all other interactions between different R are zero)  
-
-      USE kinds,                ONLY : DP
-      USE control_kcw,          ONLY : nqstot, tmp_dir_save, num_wann, nrho
-      USE control_kcw,          ONLY : evc0, iurho_wann, x_q, irvect_shifted, isq, occ_mat
-      USE control_kcw,          ONLY : get_coulomb, num_R
-      USE control_flags,        ONLY : io_level
-      USE mp_bands,             ONLY : intra_bgrp_comm
-      USE mp,                   ONLY : mp_sum
-      USE io_files,             ONLY : tmp_dir
-      USE io_global,            ONLY : stdout
-      USE fft_base,             ONLY : dffts, dfftp
-      USE klist,                ONLY : nkstot
-      USE lsda_mod,             ONLY : nspin
-      USE noncollin_module,     ONLY : nspin_mag
-      USE fft_interfaces,       ONLY : fwfft, invfft, fft_interpolate
-      USE fft_rho,            ONLY : rho_r2g
+  SUBROUTINE allocate_pw_vars()
+      USE fft_base,             ONLY : dfftp
       USE gvect,                ONLY : ngm
-      USE gvecs,                ONLY : ngms
-      USE cell_base,            ONLY : omega
-      !local number of smooth G-vectors
-      USE wvfct,                ONLY : npwx
-      !npwx: maximum number of PW for wavefunctions
-      USE fft_helper_subroutines, ONLY : fftx_oned2threed
-      
-      
+      USE control_kcw,          ONLY : nrho
+      USE noncollin_module,     ONLY : nspin_mag
       IMPLICIT NONE
-      INTEGER, INTENT(IN) :: iq 
-      !! index of q points in the BZ, 
-      INTEGER, INTENT(IN)          :: i_wann, j_wann, a_wann, b_wann
-      !! indexes of wannier function
-      INTEGER, INTENT(IN) :: num_bands
-      REAL(DP)       :: weight_q 
-      INTEGER        :: ip
-      !! index of nrho to loop over
-      INTEGER        :: is
-      !! spin index
-      !
-      COMPLEX(DP)    :: aux(dfftp%nnr)
-      !! auxiliary vector for FFT
-      !
-      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_ia_wann(:,:)
-      !! periodic part of wannier density in G-space
-      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog_bj_wann(:,:)
-      !! periodic part of wannier density in G-space
-      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg(:,:)
-      !! perturbing potential [f_hxc(r,r') x wann(r')] in G-space
-      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vg_(:,:)
-      !! perturbing potential [f_hxc(r,r') x wann(r')] in G-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE, SAVE :: vh_rhog(:)
-      !! Hartree perturbing potential [f_h(r,r') x wann(r')] in G-space
-      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr(:,:)
-      !! perturbing potential [f_hxc(r,r') x wann(r')] in r-space
-      COMPLEX(DP), ALLOCATABLE, SAVE :: delta_vr_(:,:)
-      !! perturbing potential [f_hxc(r,r') x wann(r')] in r-space without g=0 contribution
-      COMPLEX(DP), ALLOCATABLE, SAVE :: rhog(:,:)
-      !! periodic part of wannier density in r-space (unused but kept for bare_pot interface)
-      COMPLEX(DP), ALLOCATABLE, SAVE :: rhor(:,:)
-      !! wannier density in r-space
-      LOGICAL, SAVE :: pw_buffers_allocated = .FALSE.
-      !
-      COMPLEX(DP), INTENT(OUT) :: pw_integral(:)
       
-      !nrho=1
-      ip=1
-      !set num_wann equal to the specified number of bands
-      num_wann = num_bands
+      IF (.NOT. ALLOCATED(rhog_ia_wann)) ALLOCATE(rhog_ia_wann(ngm,nrho))
+      IF (.NOT. ALLOCATED(rhog_bj_wann)) ALLOCATE(rhog_bj_wann(ngm,nrho))
+      IF (.NOT. ALLOCATED(delta_vg))     ALLOCATE(delta_vg(ngm,nspin_mag))
+      IF (.NOT. ALLOCATED(delta_vg_))    ALLOCATE(delta_vg_(ngm,nspin_mag))
+      IF (.NOT. ALLOCATED(vh_rhog))      ALLOCATE(vh_rhog(ngm))
+      IF (.NOT. ALLOCATED(delta_vr))     ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
+      IF (.NOT. ALLOCATED(delta_vr_))    ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
+      IF (.NOT. ALLOCATED(rhor))         ALLOCATE(rhor(dfftp%nnr,nrho)) 
+      IF (.NOT. ALLOCATED(aux))          ALLOCATE(aux(dfftp%nnr))
+      
+      rhog_ia_wann = ZERO
+      rhog_bj_wann = ZERO
+      delta_vg = ZERO
+      delta_vg_ = ZERO
+      vh_rhog = ZERO
+      delta_vr = ZERO
+      delta_vr_ = ZERO
+      rhor = ZERO
+      aux = ZERO
+  END SUBROUTINE allocate_pw_vars
 
-      !  ... Allocate relevant quantities only once and reuse ...
-      !
-      IF (.NOT. pw_buffers_allocated) THEN
-        IF (.NOT. ALLOCATED(rhog_ia_wann)) ALLOCATE(rhog_ia_wann(ngm,nrho))
-        IF (.NOT. ALLOCATED(rhog_bj_wann)) ALLOCATE(rhog_bj_wann(ngm,nrho))
-        IF (.NOT. ALLOCATED(delta_vg))     ALLOCATE(delta_vg(ngm,nspin_mag))
-        IF (.NOT. ALLOCATED(delta_vg_))    ALLOCATE(delta_vg_(ngm,nspin_mag))
-        IF (.NOT. ALLOCATED(vh_rhog))      ALLOCATE(vh_rhog(ngm))
-        IF (.NOT. ALLOCATED(delta_vr))     ALLOCATE(delta_vr(dfftp%nnr,nspin_mag))
-        IF (.NOT. ALLOCATED(delta_vr_))    ALLOCATE(delta_vr_(dfftp%nnr,nspin_mag))
-        IF (.NOT. ALLOCATED(rhor))         ALLOCATE(rhor(dfftp%nnr,nrho))
-        pw_buffers_allocated = .TRUE.
-      END IF
+  SUBROUTINE calc_potential_jb(iq, j_wann, b_wann)
+      USE kinds,                ONLY : DP
+      USE control_kcw,          ONLY : nrho
+      USE fft_base,             ONLY : dfftp
+      USE noncollin_module,     ONLY : nspin_mag
+      IMPLICIT NONE
+      INTEGER, INTENT(IN) :: iq, j_wann, b_wann
+      INTEGER :: ip
 
+      ip = 1 !nrho=1
+      ! Compute rhog_bj
+      rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
+      ! Use rhowann in subroutine bare_pot to get rhog and delta_vg
+      CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
 
-      delta_vg(:,:) = ZERO
-      rhog_bj_wann(:,:) = ZERO
-      delta_vg_(:,:)  = ZERO
-      vh_rhog(:)      = ZERO
-      delta_vr(:,:)  = ZERO
-      delta_vr_(:,:) = ZERO
-      !rhog (:,:) = ZERO
+  END SUBROUTINE calc_potential_jb
 
-      IF (nrho==4) THEN
-        CALL errore('output_coulomb', 'non-collinear not implemented &
-          for coulomb matrix elements.', 1)
-      END IF
-
-      !we are already inside a loop over q points (see eq. 26, 28) in Ref.1
-      !we are already inside a loop over wannier bands
-
-      !nqstot = nkstot/nspin
-      weight_q = 1.D0/nqstot
-
+  SUBROUTINE calc_rhog_ia(i_wann, a_wann)
+      USE kinds,                ONLY : DP
+      USE fft_base,             ONLY : dfftp
+      USE fft_interfaces,       ONLY : fwfft
+      USE control_kcw,          ONLY : nrho
+      IMPLICIT NONE
+      INTEGER, INTENT(IN) :: i_wann, a_wann
+      INTEGER :: ip
+      
+      ip = 1
       rhor(:,ip) = rhowann(:,i_wann,a_wann,ip) 
       ! transform rho_r to G-space
       aux(:) = rhor(:,ip)
       CALL fwfft ('Rho', aux, dfftp)  
       rhog_ia_wann(:,ip) = aux(dfftp%nl(:))
-      !CALL rho_r2g (dfftp, rhor(:,1), rhog)
+
+  END SUBROUTINE calc_rhog_ia
+
+  SUBROUTINE integrate_pw(num_bands, pw_integral)
+      USE kinds,                ONLY : DP
+      USE cell_base,            ONLY : omega
+      USE noncollin_module,     ONLY : nspin_mag
+      USE control_kcw,          ONLY : nqstot, num_wann
+      USE mp_bands,             ONLY : intra_bgrp_comm
+      USE mp,                   ONLY : mp_sum
       
-      ! TO DEBUG
-      ! WRITE(stdout, *) 'rho_r i a ', SUM(REAL(rhor(:,ip)))
-      ! WRITE(stdout, *) 'rhog_ia', SUM(REAL(rhog_ia_wann(:,1)))
-      !WRITE(stdout, *) 'rhog_', SUM(REAL(rhog(:,1)))
+      IMPLICIT NONE
+      COMPLEX(DP), INTENT(OUT) :: pw_integral(:)
+      INTEGER :: is
+      REAL(DP) :: weight_q
 
-      ! compute the wannier density in G-space
-      rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
-      
-      !2) use rhowann in subroutine bare_pot to get rhog (wannier density in G-space) and delta_vg (perturbing potential in G-space)
-      CALL bare_pot ( rhor, rhog_bj_wann, vh_rhog, delta_vr, delta_vg, iq, delta_vr_, delta_vg_) 
+      weight_q = 1.D0/nqstot
+      num_wann = num_bands
 
-      ! TO DEBUG
-      ! WRITE(stdout, *) 'rhog_bj', SUM(REAL(rhog_bj_wann(:,1)))
-      ! WRITE(stdout, *) 'deltav_bj', SUM(REAL(delta_vg(:,1)))
-
-      !3) multiply in G-space rho and delta_V to get V bare by summing over G 
-      DO is = 1, nspin_mag !one for spin component, other for alpha-beta spin component
+      DO is = 1, nspin_mag
         pw_integral(spin_index(is)) = weight_q * omega * DOT_PRODUCT( delta_vg (:,is), rhog_ia_wann(:, 1))  
       ENDDO
 
-      !sum over band parallelization
       CALL mp_sum(pw_integral, intra_bgrp_comm)
+
+  END SUBROUTINE integrate_pw
+
+  SUBROUTINE pw_int(iq, i_wann, j_wann, a_wann, b_wann, num_bands, pw_integral)     
+      ! Wrapper for backward compatibility or direct use
+      ! Uses the split subroutines and module-level buffers
+      
+      USE kinds,                ONLY : DP
+      USE control_kcw,          ONLY : nrho, num_wann
+      USE noncollin_module,     ONLY : nspin_mag
+      USE control_flags,        ONLY : io_level
+      USE io_global,            ONLY : stdout
+      
+      IMPLICIT NONE
+      INTEGER, INTENT(IN) :: iq 
+      INTEGER, INTENT(IN) :: i_wann, j_wann, a_wann, b_wann
+      INTEGER, INTENT(IN) :: num_bands
+      COMPLEX(DP), INTENT(OUT) :: pw_integral(:)
+      
+      ! Set num_wann (global control variable)
+      num_wann = num_bands
+
+      ! Calculate density for pair (i,a) -> stores in rhog_ia_wann
+      CALL calc_rhog_ia(i_wann, a_wann)
+      
+      ! Calculate potential for pair (j,b) -> stores in delta_vg
+      CALL calc_potential_jb(iq, j_wann, b_wann)
+      
+      ! Integrate -> stores in pw_integral
+      CALL integrate_pw(pw_integral)
 
   END SUBROUTINE pw_int
 
@@ -273,7 +242,7 @@ CONTAINS
       USE control_kcw,          ONLY : nqstot, tmp_dir_save, num_wann, nrho, nkstot_eff, num_wann_occ,unimatrx 
       USE control_kcw,          ONLY : evc0,  iuwfc_wann, iuwfc_wann_allk, kcw_iverbosity, iurho_wann, x_q, irvect_shifted,&
                                       read_unitary_matrix, occ_mat,isq, unimatrx_opt
-      USE control_kcw,          ONLY : spin_component, get_coulomb, num_R
+      USE control_kcw,          ONLY : spin_component
       USE control_flags,        ONLY : io_level
       USE coulomb,              ONLY : setup_coulomb
       USE buffers,              ONLY : get_buffer, open_buffer, close_buffer 
@@ -826,12 +795,10 @@ CONTAINS
 
   END SUBROUTINE becpsi_init
 
-
-
   SUBROUTINE write_coulomb(Vintegral, total_integral, num_bands)
     USE kinds,                ONLY : DP
-    USE control_kcw,          ONLY : spin_component, get_coulomb, irvect_shifted
-    USE control_kcw,          ONLY : num_wann, nqstot, num_R
+    USE control_kcw,          ONLY : spin_component, irvect_shifted
+    USE control_kcw,          ONLY : num_wann, nqstot
     USE noncollin_module,     ONLY : nspin_mag
     !
     IMPLICIT NONE
@@ -868,6 +835,10 @@ CONTAINS
     iun_coulomb = 238 
     filename = 'Vcoulomb_PAW.txt'
     OPEN (iun_coulomb, file = filename)
+
+    ! Write header with number of bands
+    WRITE(iun_coulomb, '(A, I5)') '# Coulomb matrix elements U_ijab, num_bands = ', num_bands
+    WRITE(iun_coulomb, '(A)') '# i_bnd  j_bnd  a_bnd   b_bnd       Re(h_ij)              Im(h_ij)'
 
     !WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
     DO b_bnd=1, num_bands
