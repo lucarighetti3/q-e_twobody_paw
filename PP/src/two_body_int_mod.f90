@@ -151,6 +151,14 @@ CONTAINS
       INTEGER, INTENT(IN) :: iq, j_wann, b_wann
       INTEGER :: ip
 
+      rhog_bj_wann = ZERO
+      delta_vg = ZERO
+      delta_vg_ = ZERO
+      vh_rhog = ZERO
+      delta_vr = ZERO
+      delta_vr_ = ZERO
+      rhor = ZERO
+      
       ip = 1 !nrho=1
       ! Compute rhog_bj
       rhor(:,ip) = rhowann(:,b_wann,j_wann,ip)
@@ -168,6 +176,9 @@ CONTAINS
       INTEGER, INTENT(IN) :: i_wann, a_wann
       INTEGER :: ip
       
+      rhog_ia_wann = ZERO
+      aux = ZERO
+
       ip = 1
       rhor(:,ip) = rhowann(:,i_wann,a_wann,ip) 
       ! transform rho_r to G-space
@@ -187,6 +198,7 @@ CONTAINS
       
       IMPLICIT NONE
       COMPLEX(DP), INTENT(OUT) :: pw_integral(:)
+      INTEGER, INTENT(IN) :: num_bands
       INTEGER :: is
       REAL(DP) :: weight_q
 
@@ -206,7 +218,7 @@ CONTAINS
       ! Uses the split subroutines and module-level buffers
       
       USE kinds,                ONLY : DP
-      USE control_kcw,          ONLY : nrho, num_wann
+      USE control_kcw,          ONLY : nrho
       USE noncollin_module,     ONLY : nspin_mag
       USE control_flags,        ONLY : io_level
       USE io_global,            ONLY : stdout
@@ -217,9 +229,6 @@ CONTAINS
       INTEGER, INTENT(IN) :: num_bands
       COMPLEX(DP), INTENT(OUT) :: pw_integral(:)
       
-      ! Set num_wann (global control variable)
-      num_wann = num_bands
-
       ! Calculate density for pair (i,a) -> stores in rhog_ia_wann
       CALL calc_rhog_ia(i_wann, a_wann)
       
@@ -227,7 +236,7 @@ CONTAINS
       CALL calc_potential_jb(iq, j_wann, b_wann)
       
       ! Integrate -> stores in pw_integral
-      CALL integrate_pw(pw_integral)
+      CALL integrate_pw(num_bands, pw_integral)
 
   END SUBROUTINE pw_int
 

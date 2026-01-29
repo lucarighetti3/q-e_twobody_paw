@@ -162,7 +162,7 @@ PROGRAM two_body
             ! 1. Density for (i,a) - involves FFT
             CALL calc_rhog_ia(i_bnd, a_bnd)
             ! 2. Integrate using precomputed potential
-            CALL integrate_pw(pw_integral)
+            CALL integrate_pw(num_bands, pw_integral)
 
              ! compute the total integral of the two-body system by adding the one center and the plane wave integral
             Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) = Vintegral(:,i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)

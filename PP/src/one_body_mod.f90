@@ -93,6 +93,7 @@ CONTAINS
     SUBROUTINE v_H_xc_wann()
         ! Compute Hartree and XC potential in Wannier basis 
         USE kinds,                 ONLY : DP
+        USE io_global,            ONLY : stdout
         USE fft_base,              ONLY : dffts, dfftp
         USE fft_interfaces,        ONLY : fft_interpolate
         USE dfunct,                ONLY : newq
@@ -101,7 +102,7 @@ CONTAINS
         USE paw_onecenter,         ONLY : PAW_potential
         USE uspp,                  ONLY : okvan, nkb, ijtoh, ofsbeta
         USE ions_base,             ONLY : nat, ityp
-        USE wvfct,                 ONLY : nbnd, npwx
+        USE wvfct,                 ONLY : nbnd, npwx, current_k
         USE scf,                   ONLY : rho, rho_core, rhog_core, v
         USE ener,                  ONLY : etot, hwf_energy, ehart, &
                                           vtxc, etxc, etxcc, epaw
@@ -118,7 +119,7 @@ CONTAINS
         USE two_body_int,         ONLY: becphi, compute_becpsi
         USE mp,                   ONLY : mp_sum
         USE mp_pools,             ONLY : inter_pool_comm
-        USE errors,               ONLY : errore
+
                                
 
         IMPLICIT NONE
@@ -184,8 +185,13 @@ CONTAINS
 
         ! Compute V_Hxc matrix elements in Wannier basis for all k-points
         ! (merged loop: pseudo part + US/PAW contributions + rotation)
+        v_hxc_psi = (0.0D0, 0.0D0)
+        !CALL bcast_wfc ( igk_k_all, ngk_all )
+
+
         DO ik = 1, nks
             npw = ngk(ik)
+            current_k = ik
             current_spin = 1
             IF (lsda) current_spin = isk(ik)
             IF (lsda .AND. current_spin /= spin_component) CYCLE
@@ -195,9 +201,9 @@ CONTAINS
 
             ! Read wavefunction once per k-point
             CALL get_buffer(psi, nwordwfc, iuwfc, ik )
-            
+
             ! Compute V_Hxc|psi> (pseudo part)
-            CALL vloc_psi_k_acc(npwx, npw, nbnd, psi, v_smooth(:,current_spin), v_hxc_psi )
+            CALL vloc_psi_k_acc(npwx*npol, npw, nbnd, psi, v_smooth(:,current_spin), v_hxc_psi )
             
             ! Get matrix elements in KS basis: <psi|V_Hxc|psi>
             ! d_ks = psi^dagger * (V_local * psi)
