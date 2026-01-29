@@ -29,19 +29,12 @@ CONTAINS
         INTEGER :: ik_eff, global_ik
 
         num_wann = num_bands
-        
-        ! Allocate module-level arrays
-        IF (ALLOCATED(h_one_body)) DEALLOCATE(h_one_body)
-        IF (ALLOCATED(v_hxc)) DEALLOCATE(v_hxc)
-        
         ALLOCATE(h_one_body(num_wann,num_wann))
         ALLOCATE(v_hxc(num_wann,num_wann))
         h_one_body = (0.D0, 0.D0)
         v_hxc = (0.D0, 0.D0)
         
         ALLOCATE(u_tmp(nbnd, num_wann))
-        
-        IF (ALLOCATED(u_total)) DEALLOCATE(u_total)
         ALLOCATE(u_total(nbnd, num_wann, nkstot_eff))
 
         dim_ks = nbnd
@@ -77,12 +70,8 @@ CONTAINS
                u_tmp(:,j) = CMPLX(et(:,ik), 0.0_DP, kind=DP) * u_total(:,j,ik_eff)
             ENDDO
 
-            ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * (E * U)
-            ! H_ks_ij = \sum_k w_k \sum_n U^*_{ni} E_n U_nj
-            CALL ZGEMM('C', 'N', num_wann, num_wann, nbnd, CMPLX(wk(ik), 0.0_DP, kind=DP), &
-                       u_total(:,:,ik_eff), nbnd, &
-                       u_tmp, nbnd, &
-                       (1.0_DP, 0.0_DP), h_one_body, num_wann)
+            ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * et * U 
+            h_one_body = h_one_body + wk(ik) * MATMUL( CONJG(TRANSPOSE(u_total(:,:,ik_eff))), u_tmp )
         ENDDO
         
         ! Sum up the results over k point in different pools
@@ -102,7 +91,7 @@ CONTAINS
     END SUBROUTINE compute_one_body_matrix
 
     SUBROUTINE v_H_xc_wann()
-        ! Compute hartree and xc potential in Wannier basis 
+        ! Compute Hartree and XC potential in Wannier basis 
         USE kinds,                 ONLY : DP
         USE fft_base,              ONLY : dffts, dfftp
         USE fft_interfaces,        ONLY : fft_interpolate
@@ -129,6 +118,7 @@ CONTAINS
         USE two_body_int,         ONLY: becphi, compute_becpsi
         USE mp,                   ONLY : mp_sum
         USE mp_pools,             ONLY : inter_pool_comm
+        USE errors,               ONLY : errore
                                
 
         IMPLICIT NONE
@@ -151,6 +141,9 @@ CONTAINS
         COMPLEX(DP), ALLOCATABLE :: tmp_rot(:,:), tmp_res(:,:)
         INTEGER :: ik, global_ik, ik_eff
         INTEGER, EXTERNAL :: global_kpoint_index
+        ! Workspace arrays for add_paw to avoid per-call allocation
+        COMPLEX(DP), ALLOCATABLE :: d_aux(:,:)
+        COMPLEX(DP), ALLOCATABLE :: d_tot(:,:)
 
         ALLOCATE( d_us(nhm,nhm,nat,nspin) )
         ALLOCATE( d_paw(nhm*(nhm+1)/2,nat,nspin) )
@@ -159,17 +152,13 @@ CONTAINS
         ALLOCATE( tmp_rot(nbnd, num_wann) )
         ALLOCATE( tmp_res(num_wann, num_wann) )
         
-        IF (.NOT. ALLOCATED(v%of_r)) THEN
-              PRINT *, "Error: potential v not allocated in v_H_xc_wann"
-              STOP
-        END IF
+        ALLOCATE(d_aux(nhm, nbnd))
+        ALLOCATE(d_tot(nhm, nhm))
+        
+        IF (.NOT. ALLOCATED(v%of_r)) CALL errore('v_H_xc_wann', 'potential v not allocated', 1)
+        IF (.NOT. ALLOCATED(rho%of_r)) CALL errore('v_H_xc_wann', 'density rho not allocated', 1)
 
-        IF (.NOT. ALLOCATED(rho%of_r)) THEN
-              PRINT *, "Error: density rho not allocated in v_H_xc_wann"
-              STOP
-        END IF
-
-        !Pseudo wavefunction contribution to the potential
+        ! Pseudo wavefunction contribution to the potential (Local part)
         CALL v_of_rho( rho, rho_core, rhog_core, &
                      ehart, etxc, vtxc, eth, etotefield, charge, v)
 
@@ -183,8 +172,8 @@ CONTAINS
            v_smooth(:,:) = v%of_r(:,:)
         ENDIF
 
-        !Integral of the potential with augmentation charges
-        !no vltot is added when flag is true 
+        ! Integral of the potential with augmentation charges (Non-local USPP part)
+        ! no vltot is added when flag is true 
         IF (okvan) CALL newq (v%of_r, d_us, .TRUE.)
 
         !PAW contributions to the potential 
@@ -193,8 +182,8 @@ CONTAINS
         !CALL compute_becsum()
         IF (okpaw) CALL PAW_potential(rho%bec, d_paw )
 
-        !Compute V_Hxc matrix elements in Wannier basis for all k-points
-        !(merged loop: pseudo part + US/PAW contributions + rotation)
+        ! Compute V_Hxc matrix elements in Wannier basis for all k-points
+        ! (merged loop: pseudo part + US/PAW contributions + rotation)
         DO ik = 1, nks
             npw = ngk(ik)
             current_spin = 1
@@ -211,6 +200,7 @@ CONTAINS
             CALL vloc_psi_k_acc(npwx, npw, nbnd, psi, v_smooth(:,current_spin), v_hxc_psi )
             
             ! Get matrix elements in KS basis: <psi|V_Hxc|psi>
+            ! d_ks = psi^dagger * (V_local * psi)
             CALL ZGEMM('C', 'N', nbnd, nbnd, npw*npol, &
                 (1.0D0, 0.0D0), psi, npwx*npol, &
                 v_hxc_psi, npwx*npol, &
@@ -220,11 +210,12 @@ CONTAINS
             IF (okvan .OR. okpaw) THEN
                 ! compute becphi for k <beta|phi,k> for all bands and beta 
                 CALL compute_becpsi (npw, igk_k(:,ik), xk(:,ik), psi, becphi)
-                CALL add_paw (d_us, d_paw, becphi%k, d_ks)
-                !! Add the case without PAW contributions, only USPP
+                CALL add_paw (d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
             END IF
             
-            ! Rotate to the Wannier basis: tmp_rot = d_ks * U
+            ! Rotate to the Wannier basis: V_wann = U^dagger * V_ks * U
+            
+            ! tmp_rot = d_ks * U
             CALL ZGEMM('N', 'N', nbnd, num_wann, nbnd, (1.0D0, 0.0D0), &
                 d_ks, nbnd, &
                 u_total(:,:,ik_eff), nbnd, &
@@ -251,10 +242,12 @@ CONTAINS
         DEALLOCATE( v_smooth )
         DEALLOCATE( tmp_rot )
         DEALLOCATE( tmp_res )
+        DEALLOCATE( d_aux )
+        DEALLOCATE( d_tot )
                 
     END SUBROUTINE v_H_xc_wann
 
-    SUBROUTINE add_paw(d_us, d_paw, becphi, d_ks)
+    SUBROUTINE add_paw(d_us, d_paw, becphi, d_ks, d_aux, d_tot)
     ! Add PAW contributions to the US non-local elements in KS basis
     ! D_ij terms in eq.47 of Kresse et al. PRB 59, 1758 (1999)
 
@@ -277,13 +270,10 @@ CONTAINS
     COMPLEX(DP), INTENT(IN)    :: becphi(:, :) 
     COMPLEX(DP), INTENT(INOUT) :: d_ks(nbnd, nbnd)  
     ! The result matrix in KS basis
-    COMPLEX(DP), ALLOCATABLE :: d_aux(:,:)
-    COMPLEX(DP), ALLOCATABLE :: d_tot(:,:)
-
-    ALLOCATE(d_tot(nhm,nhm))
-    ! Sum of US and PAW contributions in atomic basis
-    ALLOCATE(d_aux(nkb, nbnd))
-    ! Temporary matrix for the multiplication
+    COMPLEX(DP), INTENT(INOUT) :: d_aux(nhm, nbnd)
+    ! Workspace for partial multiplication
+    COMPLEX(DP), INTENT(INOUT) :: d_tot(nhm, nhm)
+    ! Workspace for total D matrix
     
     dim_ks = nbnd
 
@@ -307,27 +297,26 @@ CONTAINS
            ENDDO
         ENDDO        
 
-    ! Multiply by <psi|beta> on both sides
-    ! d_ks = conjg(<beta|psi>) d_tot <beta|psi>
+        ! Multiply by <psi|beta> on both sides
+        ! d_ks = conjg(<beta|psi>) D_tot <beta|psi>
+        ! Note: becphi stores <beta|psi> 
 
-    ! Step 1: D_aux = D_tot * becpsi_block
+        ! Step 1: d_aux = D_tot * becphi_block
+        ! d_tot is (nh, nh), becphi_block is (nh, nbnd) -> d_aux is (nh, nbnd)
         CALL ZGEMM('N', 'N', nh(nt), dim_ks, nh(nt), (1.0d0, 0.0d0), &
             d_tot, nhm, &              
             becphi(ofsbeta(ia)+1,1), nkb, &            
             (0.0d0, 0.0d0), &
-            d_aux(ofsbeta(ia)+1, 1), nkb)             
+            d_aux, nhm)             
 
-    ! Step 2: d_ks = d_ks + becpsi_block^H * D_aux 
-    ! Already accumulating in d_ks  
+        ! Step 2: d_ks = d_ks + becphi_block^H * d_aux 
+        ! becphi_block^H is (nbnd, nh), d_aux is (nh, nbnd) -> d_ks update is (nbnd, nbnd)
         CALL ZGEMM('C', 'N', dim_ks, dim_ks, nh(nt), (1.0d0, 0.0d0), &
-        becphi(ofsbeta(ia)+1,1), nkb, &
-        d_aux(ofsbeta(ia)+1,1), nkb, &               
-        (1.0d0, 0.0d0), &
-        d_ks, dim_ks)             
+            becphi(ofsbeta(ia)+1,1), nkb, &
+            d_aux, nhm, &               
+            (1.0d0, 0.0d0), &
+            d_ks, dim_ks)             
     ENDDO
-
-    DEALLOCATE(d_aux)
-    DEALLOCATE(d_tot)
 
     END SUBROUTINE add_paw
 
