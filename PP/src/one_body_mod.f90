@@ -3,8 +3,11 @@ MODULE one_body_int
     IMPLICIT NONE
 
     COMPLEX (DP), ALLOCATABLE:: h_one_body(:,:)
+    ! One-body Hamiltonian matrix elements in Wannier basis
     COMPLEX (DP), ALLOCATABLE:: v_hxc(:,:)
+    ! Hartree + XC potential matrix elements in Wannier basis
     COMPLEX(DP), ALLOCATABLE :: u_total(:,:,:)
+    ! Total rotation matrix U_total = U_opt * U_wann
 
 CONTAINS  
 
@@ -19,16 +22,20 @@ CONTAINS
                                    nkstot_eff, spin_component
         USE mp,             ONLY : mp_sum
         USE mp_pools,       ONLY : inter_pool_comm
+        USE cell_base,            ONLY : omega
+
  
         IMPLICIT NONE
 
         INTEGER, INTENT(IN) :: num_bands
+        REAL(DP) :: weight_q
         INTEGER :: j, ik, dim_ks
         COMPLEX(DP), ALLOCATABLE :: u_tmp(:,:)
         INTEGER, EXTERNAL :: global_kpoint_index
         INTEGER :: ik_eff, global_ik
 
         num_wann = num_bands
+        weight_q = 1.0_DP / nkstot_eff
         ALLOCATE(h_one_body(num_wann,num_wann))
         ALLOCATE(v_hxc(num_wann,num_wann))
         h_one_body = (0.D0, 0.D0)
@@ -69,7 +76,7 @@ CONTAINS
             DO j = 1, num_wann
                u_tmp(:,j) = CMPLX(et(:,ik), 0.0_DP, kind=DP) * u_total(:,j,ik_eff)
             ENDDO
-
+            
             ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * et * U 
             h_one_body = h_one_body + wk(ik) * MATMUL( CONJG(TRANSPOSE(u_total(:,:,ik_eff))), u_tmp )
         ENDDO
@@ -83,9 +90,9 @@ CONTAINS
 
         ! Subtract V_Hxc to get the one-body Hamiltonian (Kinetic + V_local_psp)
         ! H_0 = H_KS - V_Hxc
-        h_one_body = h_one_body - v_hxc
+        h_one_body = (h_one_body - v_hxc) 
 
-        DEALLOCATE(v_hxc)
+        !DEALLOCATE(v_hxc)
         DEALLOCATE(u_total)
 
     END SUBROUTINE compute_one_body_matrix
@@ -119,6 +126,8 @@ CONTAINS
         USE two_body_int,         ONLY: becphi, compute_becpsi
         USE mp,                   ONLY : mp_sum
         USE mp_pools,             ONLY : inter_pool_comm
+        USE mp_bands,             ONLY : intra_bgrp_comm
+        USE cell_base,          ONLY : omega
 
                                
 
@@ -184,10 +193,8 @@ CONTAINS
         IF (okpaw) CALL PAW_potential(rho%bec, d_paw )
 
         ! Compute V_Hxc matrix elements in Wannier basis for all k-points
-        ! (merged loop: pseudo part + US/PAW contributions + rotation)
         v_hxc_psi = (0.0D0, 0.0D0)
         !CALL bcast_wfc ( igk_k_all, ngk_all )
-
 
         DO ik = 1, nks
             npw = ngk(ik)
@@ -211,7 +218,10 @@ CONTAINS
                 (1.0D0, 0.0D0), psi, npwx*npol, &
                 v_hxc_psi, npwx*npol, &
                 (0.0D0, 0.0D0), d_ks, nbnd)
+            
+            
 
+            CALL mp_sum( d_ks, intra_bgrp_comm )
             ! Add US and PAW contributions
             IF (okvan .OR. okpaw) THEN
                 ! compute becphi for k <beta|phi,k> for all bands and beta 
@@ -235,6 +245,8 @@ CONTAINS
                 (0.0D0, 0.0D0), &
                 tmp_res, num_wann)
             
+            !Sum over band parallel group
+            !CALL mp_sum( tmp_res, intra_bgrp_comm )
             ! Accumulate with k-point weight
             v_hxc = v_hxc + wk(ik) * tmp_res
         
@@ -353,7 +365,18 @@ CONTAINS
     DO j_bnd = 1, num_bands
       DO i_bnd = 1, num_bands
         WRITE(iun_onebody, '(2I5, 3X, 2ES24.16)') i_bnd, j_bnd, &
-              REAL(h_one_body(i_bnd, j_bnd)), AIMAG(h_one_body(i_bnd, j_bnd)) 
+              REAL(h_one_body(i_bnd, j_bnd)), AIMAG(h_one_body(i_bnd, j_bnd))
+      END DO ! i_bnd
+    END DO ! j_bnd
+
+    ! now write v_hxc matrix elements
+    WRITE(iun_onebody, '(A, I5)') '# Hartree + XC potential matrix elements v_hxc_ij, num_bands = ', num_bands
+    WRITE(iun_onebody, '(A)') '# i_bnd  j_bnd       Re(v_hxc_ij)          Im(v_hxc_ij)' 
+
+    DO j_bnd = 1, num_bands
+      DO i_bnd = 1, num_bands
+        WRITE(iun_onebody, '(2I5, 3X, 2ES24.16)') i_bnd, j_bnd, &
+              REAL(v_hxc(i_bnd, j_bnd)), AIMAG(v_hxc(i_bnd, j_bnd))
       END DO ! i_bnd
     END DO ! j_bnd
     !
