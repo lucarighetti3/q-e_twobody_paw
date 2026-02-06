@@ -90,7 +90,7 @@ CONTAINS
 
         ! Subtract V_Hxc to get the one-body Hamiltonian (Kinetic + V_local_psp)
         ! H_0 = H_KS - V_Hxc
-        h_one_body = (h_one_body - v_hxc) 
+        h_one_body = (h_one_body - v_hxc)
 
         !DEALLOCATE(v_hxc)
         DEALLOCATE(u_total)
@@ -218,8 +218,6 @@ CONTAINS
                 (1.0D0, 0.0D0), psi, npwx*npol, &
                 v_hxc_psi, npwx*npol, &
                 (0.0D0, 0.0D0), d_ks, nbnd)
-            
-            
 
             CALL mp_sum( d_ks, intra_bgrp_comm )
             ! Add US and PAW contributions

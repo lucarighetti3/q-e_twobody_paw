@@ -847,8 +847,7 @@ CONTAINS
 
     ! Write header with number of bands
     WRITE(iun_coulomb, '(A, I5)') '# Coulomb matrix elements U_ijab, num_bands = ', num_bands
-    WRITE(iun_coulomb, '(A)') '# i_bnd  j_bnd  a_bnd   b_bnd       Re(h_ij)              Im(h_ij)'
-
+    WRITE(iun_coulomb, '(A5, A5, A5, A5, 3X, A24, A24)') '#   i', 'j', 'a', 'b', 'Re(h_ij)', 'Im(h_ij)'
     !WRITE(iun_coulomb, '(3I7)') irvect_shifted(:, ir) 
     DO b_bnd=1, num_bands
       DO a_bnd=1, num_bands
