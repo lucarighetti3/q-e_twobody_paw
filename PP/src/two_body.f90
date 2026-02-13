@@ -363,8 +363,7 @@ USE command_line_options, ONLY : nband_, ntg_
   
   !INTIALIZATION of variables
   ! Reads xml data file produced by pw.x, performs initializations related to the contents of the xml file
-  ! If needwf=.true performs wavefunction-related initialization as well
-  CALL read_file ( needwf )
+  CALL read_file ( )
 
   !... Open buffers for the KS and eventualy the minimizing WFCs 
   iuwfc = 20; lrwfc = nbnd * npwx * npol; io_level = 1

@@ -16,7 +16,7 @@ CONTAINS
         ! Compute one-body integral matrix elements in wannier basis 
         USE kinds,          ONLY : DP
         USE wvfct,          ONLY : npw, nbnd, et 
-        USE klist,          ONLY : nkstot, wk, nks
+        USE klist,          ONLY : nkstot, nks
         USE lsda_mod,       ONLY : isk, current_spin, lsda
         USE control_kcw,    ONLY : num_wann, unimatrx, unimatrx_opt, has_disentangle, &
                                    nkstot_eff, spin_component
@@ -43,6 +43,7 @@ CONTAINS
         
         ALLOCATE(u_tmp(nbnd, num_wann))
         ALLOCATE(u_total(nbnd, num_wann, nkstot_eff))
+        u_total = (0.0_DP, 0.0_DP)
 
         dim_ks = nbnd
         IF ( .NOT. has_disentangle) dim_ks = num_wann
@@ -58,7 +59,7 @@ CONTAINS
             global_ik = global_kpoint_index (nkstot,ik)
             
             ! Compute the correct index of the k-point (for spin-polarized calculation)
-            ik_eff = global_ik - (spin_component -1) * nkstot_eff
+            ik_eff = global_ik - (spin_component - 1) * nkstot_eff
             
             IF (ALLOCATED(unimatrx_opt) .AND. ALLOCATED(unimatrx)) THEN
                ! Compute total rotation matrix: U_total = U_opt * U_wann
@@ -77,8 +78,10 @@ CONTAINS
                u_tmp(:,j) = CMPLX(et(:,ik), 0.0_DP, kind=DP) * u_total(:,j,ik_eff)
             ENDDO
             
-            ! Obtain the Wannier Hamiltonian : H_ks += wk * U^dagger * et * U 
-            h_one_body = h_one_body + wk(ik) * MATMUL( CONJG(TRANSPOSE(u_total(:,:,ik_eff))), u_tmp )
+            !WRITE(*,*) 'utemp for k-point', ik, u_tmp(:,1), u_tmp(:,2)
+            ! Obtain the Wannier Hamiltonian : H_ks += 1/Nk * U^dagger * et * U 
+            h_one_body = h_one_body + MATMUL( CONJG(TRANSPOSE(u_total(:,:,ik_eff))), u_tmp ) * weight_q
+                                                                            
         ENDDO
         
         ! Sum up the results over k point in different pools
@@ -104,7 +107,7 @@ CONTAINS
         USE fft_base,              ONLY : dffts, dfftp
         USE fft_interfaces,        ONLY : fft_interpolate
         USE dfunct,                ONLY : newq
-        USE klist,                 ONLY : nkstot, ngk, igk_k, xk, nks, wk
+        USE klist,                 ONLY : nkstot, ngk, igk_k, xk, nks
         USE paw_variables,         ONLY : okpaw
         USE paw_onecenter,         ONLY : PAW_potential
         USE uspp,                  ONLY : okvan, nkb, ijtoh, ofsbeta
@@ -115,6 +118,7 @@ CONTAINS
                                           vtxc, etxc, etxcc, epaw
         USE extfield,             ONLY : tefield, etotefield
         USE ldaU,                 ONLY : eth
+        USE wavefunctions,          ONLY : psic
         USE uspp_param,           ONLY : nh, nhm, upf
         USE lsda_mod,             ONLY : nspin, lsda, isk, current_spin
         USE control_kcw,          ONLY : nkstot_eff, spin_component, num_wann
@@ -128,13 +132,17 @@ CONTAINS
         USE mp_pools,             ONLY : inter_pool_comm
         USE mp_bands,             ONLY : intra_bgrp_comm
         USE cell_base,          ONLY : omega
+        USE fft_wave, ONLY : invfft_wave
+        USE fft_interfaces, ONLY : invfft
 
-                               
 
+                    
         IMPLICIT NONE
         INTEGER :: is
         INTEGER   :: npw
         !! number of pw of psi, hpsi
+        REAL(DP) :: weight_q
+         ! k-point weight for summation
         REAL(DP), ALLOCATABLE :: v_smooth(:,:)
         ! Hartree + xc potential on the smooth grid 
         REAL(DP) :: charge  
@@ -154,6 +162,14 @@ CONTAINS
         ! Workspace arrays for add_paw to avoid per-call allocation
         COMPLEX(DP), ALLOCATABLE :: d_aux(:,:)
         COMPLEX(DP), ALLOCATABLE :: d_tot(:,:)
+        
+        INTEGER :: iband, jband, ig, ir 
+        COMPLEX(DP), ALLOCATABLE :: psi_r_i(:,:), psi_i(:)
+         ! Wavefunction in r-space for interpolation
+        COMPLEX(DP), ALLOCATABLE :: psi_r_j(:,:), psi_j(:)
+         ! Wavefunction in r-space for interpolation
+        COMPLEX(DP), ALLOCATABLE :: psic2(:)
+         ! Wavefunction in r-space for interpolation
 
         ALLOCATE( d_us(nhm,nhm,nat,nspin) )
         ALLOCATE( d_paw(nhm*(nhm+1)/2,nat,nspin) )
@@ -164,22 +180,31 @@ CONTAINS
         
         ALLOCATE(d_aux(nhm, nbnd))
         ALLOCATE(d_tot(nhm, nhm))
+        weight_q = 1.0_DP / nkstot_eff
         
         IF (.NOT. ALLOCATED(v%of_r)) CALL errore('v_H_xc_wann', 'potential v not allocated', 1)
         IF (.NOT. ALLOCATED(rho%of_r)) CALL errore('v_H_xc_wann', 'density rho not allocated', 1)
 
         ! Pseudo wavefunction contribution to the potential (Local part)
-        CALL v_of_rho( rho, rho_core, rhog_core, &
-                     ehart, etxc, vtxc, eth, etotefield, charge, v)
+        ! The Hartree and XC potential is already initialized in read_file () from scf calculation 
+        ! CALL v_of_rho( rho, rho_core, rhog_core, &
+        !              ehart, etxc, vtxc, eth, etotefield, charge, v)
 
         ALLOCATE( v_smooth(dffts%nnr, nspin) )
+        ALLOCATE(psi_r_i(dffts%nnr, npol))
+        ALLOCATE(psi_r_j(dffts%nnr, npol))
+        ALLOCATE(psi_i(npwx*npol))
+        ALLOCATE(psi_j(npwx*npol))
+        ALLOCATE(psic2(dfftp%nnr))
+    
+
         IF ( doublegrid ) THEN
             ! Interpolate v to the smooth grid, in general v is on the dense grid
            DO is = 1, nspin
               CALL fft_interpolate( dfftp, v%of_r(:,is), dffts, v_smooth(:,is) )
            ENDDO
         ELSE
-           v_smooth(:,:) = v%of_r(:,:)
+            v_smooth(:,:) = v%of_r (:,:)
         ENDIF
 
         ! Integral of the potential with augmentation charges (Non-local USPP part)
@@ -208,6 +233,38 @@ CONTAINS
 
             ! Read wavefunction once per k-point
             CALL get_buffer(psi, nwordwfc, iuwfc, ik )
+            ! WRITE(stdout, *), 'Read wavefunction for k-point', ik
+            ! This loop gives the same result as vloc_psi_k_acc
+            ! DO jband = 1, nbnd
+            !     psic(:) = (0.0D0, 0.0D0)
+            !     DO ig = 1, npw
+            !         psic(dfftp%nl(igk_k(ig,ik)))  = psi(ig,jband)
+            !     ENDDO
+
+            !     CALL invfft ('Rho', psic, dfftp)
+            !     DO iband=1, nbnd
+            !         psic2(:) = (0.0D0, 0.0D0)
+            !         DO ig = 1, npw
+            !             psic2(dfftp%nl(igk_k(ig,ik)))  = psi(ig,iband)
+            !         ENDDO
+            !         CALL invfft ('Rho', psic2, dfftp)
+            !         d_ks(iband, jband) = (0.0D0, 0.0D0)
+            !         DO ir = 1, dfftp%nnr
+            !             d_ks(iband, jband) = d_ks(iband, jband) + v%of_r(ir,current_spin) * &
+            !                 CONJG(psic2(ir)) * psic(ir)
+            !         ENDDO
+            !     d_ks(iband, jband) = d_ks(iband, jband) / (dfftp%nr1*dfftp%nr2*dfftp%nr3)  ! Normalize by the number of grid points
+            !     ENDDO
+            ! !     psi_j(:) = psi(:,jband)
+            ! !     CALL invfft_wave (npwx, npw, igk_k(:,ik), psi_j , psi_r_j )
+            ! !     DO iband = 1, nbnd
+            ! !         psi_i(:) = psi(:,iband)
+            ! !        CALL invfft_wave (npwx, npw, igk_k(:,ik), psi_i , psi_r_i )
+            ! !        d_ks (iband,jband)= DOT_PRODUCT(psi_r_i(:,1), v_smooth(:,current_spin) * psi_r_j(:,1))
+            ! !        d_ks (iband,jband)= d_ks (iband,jband) / (dffts%nr1*dffts%nr2*dffts%nr3)  ! Normalize by the number of grid points
+            ! !     ENDDO
+            ! ENDDO
+
 
             ! Compute V_Hxc|psi> (pseudo part)
             CALL vloc_psi_k_acc(npwx*npol, npw, nbnd, psi, v_smooth(:,current_spin), v_hxc_psi )
@@ -220,6 +277,9 @@ CONTAINS
                 (0.0D0, 0.0D0), d_ks, nbnd)
 
             CALL mp_sum( d_ks, intra_bgrp_comm )
+
+            WRITE(stdout, *), 'Computed local V_Hxc matrix elements in KS basis for k-point', ik_eff, d_ks(1,1), d_ks(2,2)
+                                                                        
             ! Add US and PAW contributions
             IF (okvan .OR. okpaw) THEN
                 ! compute becphi for k <beta|phi,k> for all bands and beta 
@@ -227,7 +287,9 @@ CONTAINS
                 CALL add_paw (d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
             END IF
             
-            ! Rotate to the Wannier basis: V_wann = U^dagger * V_ks * U
+            WRITE(stdout, *), 'Computed local V_Hxc in KS basis + PAW', d_ks(1,1), d_ks(2,2)
+                                                                            
+           ! Rotate to the Wannier basis: V_wann = U^dagger * V_ks * U
             
             ! tmp_rot = d_ks * U
             CALL ZGEMM('N', 'N', nbnd, num_wann, nbnd, (1.0D0, 0.0D0), &
@@ -235,18 +297,17 @@ CONTAINS
                 u_total(:,:,ik_eff), nbnd, &
                 (0.0D0, 0.0D0), &
                 tmp_rot, nbnd) 
-
-            ! tmp_res = U^dagger * tmp_rot
+                                                                          
             CALL ZGEMM('C', 'N', num_wann, num_wann, nbnd, (1.0D0, 0.0D0), &
                 u_total(:,:,ik_eff), nbnd, &
                 tmp_rot, nbnd, &
                 (0.0D0, 0.0D0), &
                 tmp_res, num_wann)
             
-            !Sum over band parallel group
-            !CALL mp_sum( tmp_res, intra_bgrp_comm )
+            WRITE(stdout, *), 'Computed local V_Hxc WF basis for k-point', ik_eff, tmp_res(1,1), tmp_res(2,2)
+                                                                          
             ! Accumulate with k-point weight
-            v_hxc = v_hxc + wk(ik) * tmp_res
+            v_hxc = v_hxc + weight_q * tmp_res
         
         ENDDO
 
