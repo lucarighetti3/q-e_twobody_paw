@@ -73,6 +73,7 @@ PROGRAM two_body
   END IF
 
   ALLOCATE(rho_ks(dfftp%nnr, nbnd, nbnd, nrho))
+  rho_ks = CMPLX(0.D0, 0.D0, kind=DP)
 
   ! ---------------------------------------------------------------------------
   ! 4. Allocate PAW / US-PP projector overlap arrays
@@ -298,7 +299,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   END IF
 
   CALL mp_bcast(ios, ionode_id, intra_image_comm)
-  IF (ios /= 0) CALL errore('total_integral_paw', 'reading two_body_int namelist', ABS(ios))
+  IF (ios /= 0) CALL errore('setup_two_body', 'reading two_body_int namelist', ABS(ios))
 
   IF (ionode) READ(5, WANNIER, IOSTAT=ios)
   CALL mp_bcast(ios, ionode_id, intra_image_comm)

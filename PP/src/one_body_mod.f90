@@ -41,29 +41,35 @@ CONTAINS
     USE klist,       ONLY : nkstot, nks
     USE lsda_mod,    ONLY : isk, current_spin, lsda
     USE control_kcw, ONLY : num_wann, unimatrx, unimatrx_opt, has_disentangle, &
-                            nkstot_eff, spin_component
+                            nkstot_eff, spin_component, read_unitary_matrix
     USE mp,          ONLY : mp_sum
     USE mp_pools,    ONLY : inter_pool_comm
     USE cell_base,   ONLY : omega
+    USE scf,         ONLY : v_of_0
+    USE io_global,   ONLY : stdout
+
 
     IMPLICIT NONE
 
     INTEGER, INTENT(IN) :: num_bands
 
     REAL(DP) :: weight_q
-    INTEGER  :: j, ik, dim_ks, ik_eff, global_ik
+    INTEGER  :: i, j, ik, dim_ks, ik_eff, global_ik
     COMPLEX(DP), ALLOCATABLE :: u_tmp(:,:)
     INTEGER, EXTERNAL :: global_kpoint_index
 
     num_wann = num_bands
     weight_q = 1.0_DP / nkstot_eff
 
+    IF (ALLOCATED(h_one_body)) DEALLOCATE(h_one_body)
+    IF (ALLOCATED(v_hxc))      DEALLOCATE(v_hxc)
     ALLOCATE(h_one_body(num_wann, num_wann))
     ALLOCATE(v_hxc(num_wann, num_wann))
     h_one_body = (0.D0, 0.D0)
     v_hxc      = (0.D0, 0.D0)
 
     ALLOCATE(u_tmp(nbnd, num_wann))
+    IF (ALLOCATED(u_total)) DEALLOCATE(u_total)
     ALLOCATE(u_total(nbnd, num_wann, nkstot_eff))
     u_total = (0.0_DP, 0.0_DP)
 
@@ -71,6 +77,7 @@ CONTAINS
     IF (.NOT. has_disentangle) dim_ks = num_wann
 
     current_spin = 1
+
 
     ! -----------------------------------------------------------------------
     ! Build H_KS in the Wannier basis from KS eigenvalues
@@ -83,14 +90,22 @@ CONTAINS
       ik_eff    = global_ik - (spin_component - 1) * nkstot_eff
 
       ! Compute total rotation matrix: U_total = U_opt * U_wann
-      IF (ALLOCATED(unimatrx_opt) .AND. ALLOCATED(unimatrx)) THEN
-        CALL ZGEMM('N', 'N', dim_ks, num_wann, num_wann, (1.0_DP, 0.0_DP), &
-                    unimatrx_opt(:,:, ik_eff), dim_ks,                        &
-                    unimatrx(:,:, ik_eff), num_wann,                          &
-                    (0.0_DP, 0.0_DP), u_total(:,:, ik_eff), dim_ks)
+      IF (read_unitary_matrix) THEN
+        IF (ALLOCATED(unimatrx_opt) .AND. ALLOCATED(unimatrx)) THEN
+          CALL ZGEMM('N', 'N', dim_ks, num_wann, num_wann, (1.0_DP, 0.0_DP), &
+                      unimatrx_opt(:,:, ik_eff), dim_ks,                        &
+                      unimatrx(:,:, ik_eff), num_wann,                          &
+                      (0.0_DP, 0.0_DP), u_total(:,:, ik_eff), dim_ks)
+        ELSE
+          CALL errore('compute_one_body_matrix', 'No unitary matrix allocated', 1)
+        END IF
       ELSE
-        CALL errore('compute_one_body_matrix', 'No unitary matrix allocated', 1)
+        u_total(:,:, ik_eff) = (0.0_DP, 0.0_DP)
+        DO i = 1, dim_ks
+          u_total(i, i, ik_eff) = (1.0_DP, 0.0_DP)
+        END DO
       END IF
+      
 
       ! Scale rotation matrix by KS eigenvalues: u_tmp(n,j) = E(n) * U(n,j)
       DO j = 1, num_wann
@@ -109,6 +124,8 @@ CONTAINS
     ! Compute V_Hxc in the Wannier basis and subtract from H_KS
     ! -----------------------------------------------------------------------
     CALL v_H_xc_wann()
+
+    WRITE(stdout, *) 'Computed KS matrix in wannier basis', h_one_body
 
     h_one_body = h_one_body - v_hxc
 
@@ -135,7 +152,7 @@ CONTAINS
     USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbeta
     USE ions_base,        ONLY : nat, ityp
     USE wvfct,            ONLY : nbnd, npwx, current_k
-    USE scf,              ONLY : rho, rho_core, rhog_core, v
+    USE scf,              ONLY : rho, rho_core, rhog_core, v, vrs, vltot, kedtau
     USE uspp_param,       ONLY : nh, nhm, upf
     USE lsda_mod,         ONLY : nspin, lsda, isk, current_spin
     USE control_kcw,      ONLY : nkstot_eff, spin_component, num_wann
@@ -149,13 +166,17 @@ CONTAINS
     USE mp_pools,         ONLY : inter_pool_comm
     USE mp_bands,         ONLY : intra_bgrp_comm
     USE cell_base,        ONLY : omega
-
+    USE ener,             ONLY : ehart, etxc, vtxc
+    USE ldaU,             ONLY : eth
+    USE extfield,         ONLY : etotefield
+   
     IMPLICIT NONE
 
     INTEGER  :: is, npw, ik, global_ik, ik_eff
-    REAL(DP) :: weight_q
+    REAL(DP) :: weight_q, us_norm, paw_norm
     INTEGER, EXTERNAL :: global_kpoint_index
 
+    REAL(DP) :: charge
     REAL(DP), ALLOCATABLE :: v_smooth(:,:)
     !! Hartree + xc potential on the smooth grid
     REAL(DP), ALLOCATABLE :: d_paw(:,:,:)
@@ -186,6 +207,10 @@ CONTAINS
 
     IF (.NOT. ALLOCATED(v%of_r))   CALL errore('v_H_xc_wann', 'potential v not allocated', 1)
     IF (.NOT. ALLOCATED(rho%of_r)) CALL errore('v_H_xc_wann', 'density rho not allocated', 1)
+    IF (okpaw .AND. .NOT. ALLOCATED(rho%bec)) &
+        CALL errore('v_H_xc_wann', 'PAW enabled but rho%bec is not allocated', 1)
+    IF (okpaw .AND. .NOT. okvan) &
+        CALL errore('v_H_xc_wann', 'okpaw=.true. but okvan=.false.: missing US Q_ij contribution', 1)
 
     ! -----------------------------------------------------------------------
     ! Interpolate V_Hxc to the smooth grid if necessary
@@ -198,11 +223,15 @@ CONTAINS
       v_smooth(:,:) = v%of_r(:,:)
     END IF
 
+    ! CALL set_vrs( vrs, vltot, v%of_r, kedtau, v%kin_r, dfftp%nnr, &
+    !                      nspin, doublegrid )
+
     ! -----------------------------------------------------------------------
     ! Non-local US/PAW contributions
     ! -----------------------------------------------------------------------
     IF (okvan) CALL newq(v%of_r, d_us, .TRUE.)
     IF (okpaw) CALL PAW_potential(rho%bec, d_paw)
+
 
     ! -----------------------------------------------------------------------
     ! Loop over k-points: build V_Hxc matrix and rotate to Wannier basis
@@ -220,8 +249,9 @@ CONTAINS
       ik_eff    = global_ik - (spin_component - 1) * nkstot_eff
 
       CALL get_buffer(psi, nwordwfc, iuwfc, ik)
-
+        
       ! Local (pseudo) contribution: V_Hxc |psi>
+      v_hxc_psi = (0.0D0, 0.0D0)
       CALL vloc_psi_k_acc(npwx * npol, npw, nbnd, psi, v_smooth(:, current_spin), v_hxc_psi)
 
       ! KS-basis matrix elements: d_ks = <psi | V_Hxc | psi>
@@ -241,7 +271,7 @@ CONTAINS
         CALL add_paw(d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
       END IF
 
-      WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2)
+      WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2), d_ks(1, 2)
 
       ! Rotate to Wannier basis: V_wann = U^dag * V_ks * U
       CALL ZGEMM('N', 'N', nbnd, num_wann, nbnd, (1.0D0, 0.0D0), &
@@ -255,7 +285,7 @@ CONTAINS
                   (0.0D0, 0.0D0), tmp_res, num_wann)
 
       WRITE(stdout, *) 'Computed local V_Hxc WF basis for k-point', &
-          ik_eff, tmp_res(1, 1), tmp_res(2, 2)
+          ik_eff, tmp_res(1, 1), tmp_res(2, 2), tmp_res(1, 2)
 
       v_hxc = v_hxc + weight_q * tmp_res
     END DO
@@ -346,12 +376,14 @@ CONTAINS
     !! Writes the one-body Hamiltonian and V_Hxc matrix elements to H_one_body.txt.
 
     USE io_global, ONLY : ionode
+    USE scf,       ONLY : vrs, v
+    USE fft_base,  ONLY : dfftp
 
     IMPLICIT NONE
 
     INTEGER, INTENT(IN) :: num_bands
 
-    INTEGER             :: iun_onebody, i_bnd, j_bnd
+    INTEGER             :: iun_onebody, i_bnd, j_bnd, ir
     CHARACTER(LEN=1024) :: filename
 
     IF (.NOT. ionode) RETURN
@@ -386,6 +418,17 @@ CONTAINS
       END DO
     END DO
 
+    !Write the hartree and exchange potential in the real space
+    WRITE(iun_onebody, '(5X, "Writing hartree and exchange potential in the real space")')
+    
+    DO ir = 1, dfftp%nr1
+      WRITE(iun_onebody, '(5X, I10, 1ES24.16)') ir, v%of_r(ir, 1)
+    END DO
+
+    DO ir = 1, dfftp%nr1
+      WRITE(iun_onebody, '(5X, I10, 1ES24.16)') ir, vrs(ir, 1)
+    END DO
+    
     CLOSE(iun_onebody)
 
   END SUBROUTINE write_one_body

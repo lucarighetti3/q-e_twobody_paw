@@ -525,6 +525,7 @@ CONTAINS
     ! --- First rotation: KS -> optimal Wannier gauge ---
     ! rhowann_opt(ir,:,:) += U_opt(ik)^dag * (rho_ks / Nk) * U_opt(ikq)
     rhowann_opt = ZERO
+    rho_bec_opt = ZERO
 
     DO ir = 1, dfftp%nnr
       w_temp1(:,:) = MATMUL( &
