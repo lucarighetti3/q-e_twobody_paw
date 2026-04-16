@@ -25,9 +25,9 @@ PROGRAM two_body
   USE fft_base,           ONLY : dfftp
   USE paw_exx,            ONLY : PAW_init_fock_kernel
   USE two_body_int,       ONLY : one_center_int, build_rhowann, rhowann, write_coulomb, &
-                                  allocate_bec_var, becpsi, becphi, rho_bec, rho_ks,     &
+                                  allocate_bec_var, becpsi, becphi, rho_bec, iband_start, rho_ks,     &
                                   rhowann_opt, allocate_pw_vars, calc_potential_jb,       &
-                                  calc_rhog_ia, integrate_pw
+                                  calc_rhog_ia, integrate_pw, nbnd_eff
   USE one_body_int,       ONLY : compute_one_body_matrix, write_one_body
 
   IMPLICIT NONE
@@ -72,7 +72,9 @@ PROGRAM two_body
     rhowann_opt = CMPLX(0.D0, 0.D0, kind=DP)
   END IF
 
-  ALLOCATE(rho_ks(dfftp%nnr, nbnd, nbnd, nrho))
+  nbnd_eff = nbnd - (iband_start - 1)
+  
+  ALLOCATE(rho_ks(dfftp%nnr, nbnd_eff, nbnd_eff, nrho))
   rho_ks = CMPLX(0.D0, 0.D0, kind=DP)
 
   ! ---------------------------------------------------------------------------
@@ -211,6 +213,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   USE wvfct,                ONLY : nbnd, npwx
   USE noncollin_module,     ONLY : npol
   USE command_line_options, ONLY : nband_, ntg_
+  USE two_body_int,         ONLY : iband_start
 
   IMPLICIT NONE
 
@@ -255,7 +258,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   !!   has_disentangle     .TRUE. if disentanglement was used
   !!   l_unique_manifold   .TRUE. if a single wannierisation (occ+emp); use with caution
   !!   check_ks            .TRUE. to verify KS eigenvalues in Wannier representation
-  NAMELIST / wannier / num_wann_occ, num_wann_emp, have_empty, has_disentangle, &
+  NAMELIST / wannier / num_wann_occ, num_wann_emp, iband_start, have_empty, has_disentangle, &
                        seedname, check_ks, l_unique_manifold
 
   ! -------------------------------------------------------------------------
@@ -288,7 +291,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   check_ks            = .FALSE.
   l_unique_manifold   = .TRUE.
   one_body            = .TRUE.
-
+  iband_start         = 1
   ! -------------------------------------------------------------------------
   ! Read namelists (ionode only, then broadcast)
   ! -------------------------------------------------------------------------
@@ -334,6 +337,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   CALL mp_bcast(l_unique_manifold,   ionode_id, intra_image_comm)
   CALL mp_bcast(check_ks,            ionode_id, intra_image_comm)
   CALL mp_bcast(one_body,            ionode_id, intra_image_comm)
+  CALL mp_bcast(iband_start,         ionode_id, intra_image_comm)
 
   ! -------------------------------------------------------------------------
   ! Read PW data and open wavefunction buffers

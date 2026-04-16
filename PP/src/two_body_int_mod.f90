@@ -44,6 +44,11 @@ MODULE two_body_int
   TYPE(bec_type) :: becpsi, becphi
   !! Projector overlaps at k+q and k, respectively
 
+  INTEGER :: iband_start
+  !! Index of the first band in case exlude_bands in Wannier90 is used
+  INTEGER :: nbnd_eff
+  !! Number of bands in case exlude_bands in Wannier90 is used
+
   ! ---------------------------------------------------------------------------
   ! PW integration buffers (allocated once, reused across calls)
   ! ---------------------------------------------------------------------------
@@ -310,6 +315,7 @@ CONTAINS
     REAL(DP) :: xq(3)
     INTEGER  :: igk_k_all(npwx, nkstot), ngk_all(nkstot)
 
+    !! To check if it is correct
     num_wann = nbnd
 
     ! Broadcast all WFs across pools (needed for pool parallelisation)
@@ -426,16 +432,18 @@ CONTAINS
         CALL compute_becpsi(npw_kq, igk_k_all(:, ikq), xk(:, ikq), evc0_kq, becpsi)
       END IF
 
-      dim_ks = nbnd
+      
+      dim_ks = nbnd_eff 
 
+      !! iband_start is the index of the first band, default is 1
       DO nband = 1, dim_ks
-        evc_kq_g(:)   = evc0_kq(:, nband)
+        evc_kq_g(:)   = evc0_kq(:, nband+(iband_start-1))
         evc_kq_r(:,:) = ZERO
 
         CALL invfft_wave(npwx, npw_kq, igk_k_all(:, ikq), evc_kq_g, evc_kq_r)
 
         DO mband = 1, dim_ks
-          evc_k_g(:)   = evc0(:, mband)
+          evc_k_g(:)   = evc0(:, mband+(iband_start-1))
           evc_k_r(:,:) = ZERO
 
           CALL invfft_wave(npwx, npw_k, igk_k(:, ik), evc_k_g, evc_k_r)
@@ -452,7 +460,7 @@ CONTAINS
           END IF
 
           IF (okvan .OR. okpaw) THEN
-            CALL addus_r(rho_ks(:, mband, nband, 1), becphi%k(:, mband), becpsi%k(:, nband))
+            CALL addus_r(rho_ks(:, mband, nband, 1), becphi%k(:, mband+(iband_start-1)), becpsi%k(:, nband+(iband_start-1)))
           END IF
         END DO  ! mband
       END DO  ! nband
@@ -513,12 +521,12 @@ CONTAINS
     IF (.NOT. has_disentangle) dim_ks = num_wann
 
     ! Resize work buffers if dimensions changed
-    IF (w_dim_ks /= dim_ks .OR. w_num_wann /= num_wann) THEN
+    IF (w_dim_ks /= nbnd_eff .OR. w_num_wann /= num_wann) THEN
       IF (ALLOCATED(w_temp1)) DEALLOCATE(w_temp1)
       IF (ALLOCATED(w_temp2)) DEALLOCATE(w_temp2)
-      ALLOCATE(w_temp1(dim_ks, num_wann))
-      ALLOCATE(w_temp2(num_wann, num_wann))
-      w_dim_ks   = dim_ks
+      ALLOCATE(w_temp1(nbnd_eff, num_wann))
+      ALLOCATE(w_temp2(nbnd_eff, num_wann))
+      w_dim_ks   = nbnd_eff
       w_num_wann = num_wann
     END IF
 
@@ -529,18 +537,18 @@ CONTAINS
 
     DO ir = 1, dfftp%nnr
       w_temp1(:,:) = MATMUL( &
-          rho_ks(ir, 1:dim_ks, 1:dim_ks, 1) / nkstot_eff, &
-          unimatrx_opt(1:dim_ks, 1:num_wann, ikq))
+          rho_ks(ir, 1:nbnd_eff, 1:nbnd_eff, 1) / nkstot_eff, &
+          unimatrx_opt(1:nbnd_eff, 1:num_wann, ikq))
       w_temp2(:,:) = MATMUL( &
-          CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks, 1:num_wann, ik_eff))), &
+          CONJG(TRANSPOSE(unimatrx_opt(1:nbnd_eff, 1:num_wann, ik_eff))), &
           w_temp1(:,:))
       rhowann_opt(ir, 1:num_wann, 1:num_wann, 1) = &
           rhowann_opt(ir, 1:num_wann, 1:num_wann, 1) + w_temp2(:,:)
     END DO
 
     IF (okpaw) THEN
-      DO nband = 1, dim_ks
-        DO mband = 1, dim_ks
+      DO nband = 1, nbnd_eff
+        DO mband = 1, nbnd_eff
           DO jband = 1, num_wann
             DO iband = 1, num_wann
               CALL rotate_rho_bec(mband, nband, iband, jband, ik_eff, ikq, uni_opt)
@@ -622,7 +630,7 @@ CONTAINS
           IF (uni_opt) THEN
             rho_bec_opt(iband, jband, jkb, ikb) = &
                 rho_bec_opt(iband, jband, jkb, ikb) &
-                + cu_aux * CONJG(becphi%k(jkb, mband)) * becpsi%k(ikb, nband) * u_aux
+                + cu_aux * CONJG(becphi%k(jkb, mband+(iband_start-1))) * becpsi%k(ikb, nband+(iband_start-1)) * u_aux
           ELSE
             rho_bec(iband, jband, jkb, ikb) = &
                 rho_bec(iband, jband, jkb, ikb) &
