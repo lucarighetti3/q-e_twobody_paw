@@ -417,17 +417,6 @@ CONTAINS
             REAL(v_hxc(i_bnd, j_bnd)), AIMAG(v_hxc(i_bnd, j_bnd))
       END DO
     END DO
-
-    !Write the hartree and exchange potential in the real space
-    WRITE(iun_onebody, '(5X, "Writing hartree and exchange potential in the real space")')
-    
-    DO ir = 1, dfftp%nr1
-      WRITE(iun_onebody, '(5X, I10, 1ES24.16)') ir, v%of_r(ir, 1)
-    END DO
-
-    DO ir = 1, dfftp%nr1
-      WRITE(iun_onebody, '(5X, I10, 1ES24.16)') ir, vrs(ir, 1)
-    END DO
     
     CLOSE(iun_onebody)
 
