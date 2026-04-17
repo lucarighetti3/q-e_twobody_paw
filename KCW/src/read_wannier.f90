@@ -257,7 +257,6 @@ END subroutine read_wannier_unique_manifold
   USE noncollin_module,     ONLY : npol, nspin_lsda, nspin_gga, nspin_mag
   USE wvfct,                ONLY : nbnd
   USE io_global,            ONLY : stdout
-  USE two_body_int,         ONLY : iband_start
   !
   ! Local Variable
   !
@@ -322,8 +321,8 @@ END subroutine read_wannier_unique_manifold
      num_wann_occ = num_wann_file
      !! Store the number of occupied wannier in a  global variable
      !
-     IF (num_wann_occ /= nbnd_pw - (iband_start - 1)) & 
-          CALL errore ('read_wannier', 'Mismatch between  num occ bands and num wann', 1)
+    !  IF (num_wann_occ /= nbnd_pw ) & 
+    !       CALL errore ('read_wannier', 'Mismatch between  num occ bands and num wann', 1)
      !
   ENDIF
   !

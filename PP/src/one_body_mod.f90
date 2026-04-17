@@ -47,6 +47,7 @@ CONTAINS
     USE cell_base,   ONLY : omega
     USE scf,         ONLY : v_of_0
     USE io_global,   ONLY : stdout
+    USE two_body_int, ONLY : nbnd_eff, iband_start
 
 
     IMPLICIT NONE
@@ -68,16 +69,15 @@ CONTAINS
     h_one_body = (0.D0, 0.D0)
     v_hxc      = (0.D0, 0.D0)
 
-    ALLOCATE(u_tmp(nbnd, num_wann))
+    ALLOCATE(u_tmp(nbnd_eff, num_wann))
     IF (ALLOCATED(u_total)) DEALLOCATE(u_total)
-    ALLOCATE(u_total(nbnd, num_wann, nkstot_eff))
+    ALLOCATE(u_total(nbnd_eff, num_wann, nkstot_eff))
     u_total = (0.0_DP, 0.0_DP)
 
-    dim_ks = nbnd
+    dim_ks = nbnd_eff
     IF (.NOT. has_disentangle) dim_ks = num_wann
 
     current_spin = 1
-
 
     ! -----------------------------------------------------------------------
     ! Build H_KS in the Wannier basis from KS eigenvalues
@@ -109,7 +109,7 @@ CONTAINS
 
       ! Scale rotation matrix by KS eigenvalues: u_tmp(n,j) = E(n) * U(n,j)
       DO j = 1, num_wann
-        u_tmp(:, j) = CMPLX(et(:, ik), 0.0_DP, kind=DP) * u_total(:, j, ik_eff)
+        u_tmp(:, j) = CMPLX(et(iband_start:, ik), 0.0_DP, kind=DP) * u_total(:, j, ik_eff)
       END DO
 
       ! Accumulate: H_KS += (1/Nk) * U^dag * diag(E) * U
@@ -169,6 +169,7 @@ CONTAINS
     USE ener,             ONLY : ehart, etxc, vtxc
     USE ldaU,             ONLY : eth
     USE extfield,         ONLY : etotefield
+    USE two_body_int,     ONLY : nbnd_eff, iband_start
    
     IMPLICIT NONE
 
@@ -195,7 +196,7 @@ CONTAINS
     ! -----------------------------------------------------------------------
     ALLOCATE(d_us(nhm, nhm, nat, nspin))
     ALLOCATE(d_paw(nhm * (nhm + 1) / 2, nat, nspin))
-    ALLOCATE(tmp_rot(nbnd, num_wann))
+    ALLOCATE(tmp_rot(nbnd_eff, num_wann))
     ALLOCATE(tmp_res(num_wann, num_wann))
     ALLOCATE(d_aux(nhm, nbnd))
     ALLOCATE(d_tot(nhm, nhm))
@@ -274,18 +275,18 @@ CONTAINS
       WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2), d_ks(1, 2)
 
       ! Rotate to Wannier basis: V_wann = U^dag * V_ks * U
-      CALL ZGEMM('N', 'N', nbnd, num_wann, nbnd, (1.0D0, 0.0D0), &
-                  d_ks, nbnd,                                       &
-                  u_total(:,:, ik_eff), nbnd,                       &
-                  (0.0D0, 0.0D0), tmp_rot, nbnd)
+      CALL ZGEMM('N', 'N', nbnd_eff, num_wann, nbnd_eff, (1.0D0, 0.0D0), &
+                  d_ks(iband_start, iband_start), nbnd,                                       &
+                  u_total(:,:, ik_eff), nbnd_eff,                       &
+                  (0.0D0, 0.0D0), tmp_rot, nbnd_eff)
 
-      CALL ZGEMM('C', 'N', num_wann, num_wann, nbnd, (1.0D0, 0.0D0), &
-                  u_total(:,:, ik_eff), nbnd,                           &
-                  tmp_rot, nbnd,                                        &
+      CALL ZGEMM('C', 'N', num_wann, num_wann, nbnd_eff, (1.0D0, 0.0D0), &
+                  u_total(:,:, ik_eff), nbnd_eff,                           &
+                  tmp_rot, nbnd_eff,                                        &
                   (0.0D0, 0.0D0), tmp_res, num_wann)
 
-      WRITE(stdout, *) 'Computed local V_Hxc WF basis for k-point', &
-          ik_eff, tmp_res(1, 1), tmp_res(2, 2), tmp_res(1, 2)
+      ! WRITE(stdout, *) 'Computed local V_Hxc WF basis for k-point', &
+      !     ik_eff, tmp_res(1, 1), tmp_res(2, 2), tmp_res(1, 2)
 
       v_hxc = v_hxc + weight_q * tmp_res
     END DO

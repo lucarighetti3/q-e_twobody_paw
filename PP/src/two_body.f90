@@ -228,7 +228,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   ! -------------------------------------------------------------------------
   ! Namelist definitions
   ! -------------------------------------------------------------------------
-  !! &two_body_int variables:
+  !! &two_body variables:
   !!   outdir              directory where input / output / temporary files reside
   !!   prefix              prefix of files produced by pw.x
   !!   num_bands           number of bands (Wannier functions) to consider
@@ -245,7 +245,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   !!   io_sp               read/write Wannier densities in single precision
   !!   io_real_space       read/write Wannier densities in real space
   !!   one_body            if .TRUE., also compute one-body matrix elements
-  NAMELIST / two_body_int / outdir, prefix, num_bands, read_unitary_matrix,      &
+  NAMELIST / two_body / outdir, prefix, num_bands, read_unitary_matrix,      &
                             kcw_iverbosity, l_vcut, assume_isolated, spin_component, &
                             mp1, mp2, mp3, lrpa, io_sp, io_real_space, irr_bz,      &
                             use_wct, get_coulomb, one_body
@@ -297,12 +297,12 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   ! -------------------------------------------------------------------------
   IF (ionode) THEN
     CALL input_from_file()
-    READ(5, two_body_int, iostat=ios)
+    READ(5, two_body, iostat=ios)
     tmp_dir = trimcheck(outdir)
   END IF
 
   CALL mp_bcast(ios, ionode_id, intra_image_comm)
-  IF (ios /= 0) CALL errore('setup_two_body', 'reading two_body_int namelist', ABS(ios))
+  IF (ios /= 0) CALL errore('setup_two_body', 'reading two_body namelist', ABS(ios))
 
   IF (ionode) READ(5, WANNIER, IOSTAT=ios)
   CALL mp_bcast(ios, ionode_id, intra_image_comm)

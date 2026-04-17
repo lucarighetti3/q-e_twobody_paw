@@ -432,11 +432,10 @@ CONTAINS
         CALL compute_becpsi(npw_kq, igk_k_all(:, ikq), xk(:, ikq), evc0_kq, becpsi)
       END IF
 
-      
       dim_ks = nbnd_eff 
-
-      !! iband_start is the index of the first band, default is 1
+      
       DO nband = 1, dim_ks
+        !! iband_start is the index of the first band, default is 1
         evc_kq_g(:)   = evc0_kq(:, nband+(iband_start-1))
         evc_kq_r(:,:) = ZERO
 
@@ -517,16 +516,16 @@ CONTAINS
     INTEGER, SAVE :: w_dim_ks = 0, w_num_wann = 0
 
     uni_opt = .TRUE.
-    dim_ks  = nbnd
+    dim_ks  = nbnd_eff
     IF (.NOT. has_disentangle) dim_ks = num_wann
 
     ! Resize work buffers if dimensions changed
-    IF (w_dim_ks /= nbnd_eff .OR. w_num_wann /= num_wann) THEN
+    IF (w_dim_ks /= dim_ks .OR. w_num_wann /= num_wann) THEN
       IF (ALLOCATED(w_temp1)) DEALLOCATE(w_temp1)
       IF (ALLOCATED(w_temp2)) DEALLOCATE(w_temp2)
-      ALLOCATE(w_temp1(nbnd_eff, num_wann))
-      ALLOCATE(w_temp2(nbnd_eff, num_wann))
-      w_dim_ks   = nbnd_eff
+      ALLOCATE(w_temp1(dim_ks, num_wann))
+      ALLOCATE(w_temp2(dim_ks, num_wann))
+      w_dim_ks   = dim_ks
       w_num_wann = num_wann
     END IF
 
@@ -537,18 +536,18 @@ CONTAINS
 
     DO ir = 1, dfftp%nnr
       w_temp1(:,:) = MATMUL( &
-          rho_ks(ir, 1:nbnd_eff, 1:nbnd_eff, 1) / nkstot_eff, &
-          unimatrx_opt(1:nbnd_eff, 1:num_wann, ikq))
+          rho_ks(ir, 1:dim_ks, 1:dim_ks, 1) / nkstot_eff, &
+          unimatrx_opt(1:dim_ks, 1:num_wann, ikq))
       w_temp2(:,:) = MATMUL( &
-          CONJG(TRANSPOSE(unimatrx_opt(1:nbnd_eff, 1:num_wann, ik_eff))), &
+          CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks, 1:num_wann, ik_eff))), &
           w_temp1(:,:))
       rhowann_opt(ir, 1:num_wann, 1:num_wann, 1) = &
           rhowann_opt(ir, 1:num_wann, 1:num_wann, 1) + w_temp2(:,:)
     END DO
 
     IF (okpaw) THEN
-      DO nband = 1, nbnd_eff
-        DO mband = 1, nbnd_eff
+      DO nband = 1, dim_ks
+        DO mband = 1, dim_ks
           DO jband = 1, num_wann
             DO iband = 1, num_wann
               CALL rotate_rho_bec(mband, nband, iband, jband, ik_eff, ikq, uni_opt)
