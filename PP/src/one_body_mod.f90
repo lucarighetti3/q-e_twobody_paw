@@ -48,6 +48,7 @@ CONTAINS
     USE scf,         ONLY : v_of_0
     USE io_global,   ONLY : stdout
     USE two_body_int, ONLY : nbnd_eff, iband_start
+    
 
 
     IMPLICIT NONE
@@ -125,7 +126,7 @@ CONTAINS
     ! -----------------------------------------------------------------------
     CALL v_H_xc_wann()
 
-    WRITE(stdout, *) 'Computed KS matrix in wannier basis', h_one_body
+    ! WRITE(stdout, *) 'Computed KS matrix in wannier basis', h_one_body
 
     h_one_body = h_one_body - v_hxc
 
@@ -152,7 +153,8 @@ CONTAINS
     USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbeta
     USE ions_base,        ONLY : nat, ityp
     USE wvfct,            ONLY : nbnd, npwx, current_k
-    USE scf,              ONLY : rho, rho_core, rhog_core, v, vrs, vltot, kedtau
+    USE scf,              ONLY : rho, rho_core, rhog_core, v, vrs, vltot, kedtau, &
+                                  scf_type,create_scf_type
     USE uspp_param,       ONLY : nh, nhm, upf
     USE lsda_mod,         ONLY : nspin, lsda, isk, current_spin
     USE control_kcw,      ONLY : nkstot_eff, spin_component, num_wann
@@ -166,7 +168,7 @@ CONTAINS
     USE mp_pools,         ONLY : inter_pool_comm
     USE mp_bands,         ONLY : intra_bgrp_comm
     USE cell_base,        ONLY : omega
-    USE ener,             ONLY : ehart, etxc, vtxc
+    USE ener,             ONLY : etxc, vtxc
     USE ldaU,             ONLY : eth
     USE extfield,         ONLY : etotefield
     USE two_body_int,     ONLY : nbnd_eff, iband_start
@@ -177,7 +179,7 @@ CONTAINS
     REAL(DP) :: weight_q, us_norm, paw_norm
     INTEGER, EXTERNAL :: global_kpoint_index
 
-    REAL(DP) :: charge
+    REAL(DP) :: charge, ehartree, en_exc, vt_exc
     REAL(DP), ALLOCATABLE :: v_smooth(:,:)
     !! Hartree + xc potential on the smooth grid
     REAL(DP), ALLOCATABLE :: d_paw(:,:,:)
@@ -190,6 +192,7 @@ CONTAINS
     !! Matrix elements in KS basis (pseudo + US/PAW contributions)
     COMPLEX(DP), ALLOCATABLE :: tmp_rot(:,:), tmp_res(:,:)
     COMPLEX(DP), ALLOCATABLE :: d_aux(:,:), d_tot(:,:)
+    TYPE(scf_type) :: rho_fake, v_fake 
 
     ! -----------------------------------------------------------------------
     ! Allocate workspace
@@ -223,6 +226,26 @@ CONTAINS
     ELSE
       v_smooth(:,:) = v%of_r(:,:)
     END IF
+    
+    CALL create_scf_type(rho_fake)
+    CALL create_scf_type(v_fake)
+
+    rho_fake%of_r = 0.0_DP
+    rho_fake%of_g = (0.0_DP, 0.0_DP)
+    v_fake%of_r = 0.0_DP
+    v_fake%of_g = (0.0_DP, 0.0_DP)
+
+    ! rho_core= upf(i%t)%paw%ae_rho_atc
+    ! rhog_core = rhor2g(dfftp, rho_core)
+
+    CALL v_h(rhog_core, ehartree, charge, v_fake%of_r)
+
+    CALL v_xc(rho_fake, rho_core, rhog_core, en_exc, vt_exc, v_fake%of_r)
+
+
+    WRITE(stdout, *) 'Hartree energy of core charge', ehartree
+
+    WRITE(stdout, *) 'Exchange energy of core', en_exc
 
     ! CALL set_vrs( vrs, vltot, v%of_r, kedtau, v%kin_r, dfftp%nnr, &
     !                      nspin, doublegrid )
@@ -422,5 +445,337 @@ CONTAINS
     CLOSE(iun_onebody)
 
   END SUBROUTINE write_one_body
+
+  SUBROUTINE v_h( rhog, ehart, charge, v )
+    !----------------------------------------------------------------------------
+    !! Hartree potential VH(r) from n(G)
+    !
+    USE constants,         ONLY : fpi, e2
+    USE kinds,             ONLY : DP
+    USE fft_base,          ONLY : dfftp
+    USE fft_rho,           ONLY : rho_g2r
+    USE gvect,             ONLY : ngm, gg, gstart
+    USE lsda_mod,          ONLY : nspin
+    USE cell_base,         ONLY : omega, tpiba2
+    USE control_flags,     ONLY : gamma_only
+    USE mp_bands,          ONLY : intra_bgrp_comm
+    USE mp,                ONLY : mp_sum
+    USE martyna_tuckerman, ONLY : wg_corr_h, do_comp_mt
+    USE esm,               ONLY : do_comp_esm, esm_hartree, esm_bc
+    USE Coul_cut_2D,       ONLY : do_cutoff_2D, cutoff_2D, cutoff_hartree  
+    !
+    IMPLICIT NONE
+    !
+    COMPLEX(DP), INTENT(IN) :: rhog(ngm)
+    !! the charge density in reciprocal space
+    REAL(DP), INTENT(INOUT) :: v(dfftp%nnr,nspin)
+    !! Hartree potential
+    REAL(DP), INTENT(OUT) :: ehart
+    !! Hartree energy
+    REAL(DP), INTENT(OUT) :: charge
+    !
+    !  ... local variables
+    !
+    REAL(DP)              :: fac
+    REAL(DP), ALLOCATABLE :: aux1(:,:), vh(:)
+    REAL(DP)              :: rgtot_re, rgtot_im, eh_corr
+    INTEGER               :: is, ig
+    COMPLEX(DP), ALLOCATABLE :: aux(:), rgtot(:), vaux(:)
+    INTEGER               :: nt
+    !
+    CALL start_clock( 'v_h' )
+    !
+    ALLOCATE( aux(dfftp%nnr), aux1(2,ngm), vh(dfftp%nnr) )
+    charge = 0.D0
+    !
+    IF ( gstart == 2 ) THEN
+       !
+       charge = omega*REAL( rhog(1) )
+       !
+    ENDIF
+    !
+    CALL mp_sum( charge, intra_bgrp_comm )
+    !
+    ! ... calculate hartree potential in G-space (NB: V(G=0)=0 )
+    !
+    IF ( do_comp_esm .AND. ( esm_bc .NE. 'pbc' ) ) THEN
+       !
+       ! ... calculate modified Hartree potential for ESM
+       !
+       CALL esm_hartree( rhog, ehart, aux )
+       !
+    ELSE
+       !
+       ehart     = 0.D0
+       aux1(:,:) = 0.D0
+       !
+       IF (do_cutoff_2D) THEN  !TS
+          CALL cutoff_hartree(rhog(:), aux1, ehart)
+       ELSE
+  !$omp parallel do private( fac, rgtot_re, rgtot_im ), reduction(+:ehart)
+          DO ig = gstart, ngm
+             !
+             fac = 1.D0 / gg(ig) 
+             !
+             rgtot_re = REAL(  rhog(ig) )
+             rgtot_im = AIMAG( rhog(ig) )
+             !
+             ehart = ehart + ( rgtot_re**2 + rgtot_im**2 ) * fac
+             !
+             aux1(1,ig) = rgtot_re * fac
+             aux1(2,ig) = rgtot_im * fac
+             !
+          ENDDO
+  !$omp end parallel do
+       ENDIF
+       !
+       fac = e2 * fpi / tpiba2
+       !
+       ehart = ehart * fac
+       !
+       aux1 = aux1 * fac
+       !
+       IF ( gamma_only ) THEN
+          !
+          ehart = ehart * omega
+          !
+       ELSE
+          !
+          ehart = ehart * 0.5D0 * omega
+          !
+       ENDIF
+       !
+       IF (do_comp_mt) THEN
+          ALLOCATE( vaux(ngm), rgtot(ngm) )
+          rgtot(:) = rhog(:)
+          CALL wg_corr_h( omega, ngm, rgtot, vaux, eh_corr )
+          aux1(1,1:ngm) = aux1(1,1:ngm) + REAL( vaux(1:ngm))
+          aux1(2,1:ngm) = aux1(2,1:ngm) + AIMAG(vaux(1:ngm))
+          ehart = ehart + eh_corr
+          DEALLOCATE( rgtot, vaux )
+       ENDIF
+       !
+       CALL mp_sum( ehart, intra_bgrp_comm )
+       !
+       aux(1:ngm) = CMPLX( aux1(1,1:ngm), aux1(2,1:ngm), KIND=DP )
+       !
+    ENDIF
+    !
+    ! ... transform Hartree potential to real space
+    !
+    CALL rho_g2r( dfftp, aux, vh )
+    !
+    ! ... add Hartree potential to the xc potential
+    !
+    IF ( nspin == 4 ) THEN
+       !
+       v(:,1) = v(:,1) + vh(:)
+       !
+    ELSE
+       !
+       DO is = 1, nspin
+          !
+          v(:,is) = v(:,is) + vh(:)
+          !
+       ENDDO
+       !
+    ENDIF
+    !
+    DEALLOCATE( aux, aux1, vh )
+    !
+    CALL stop_clock( 'v_h' )
+    !
+    RETURN
+    !
+  END SUBROUTINE v_h
+
+  SUBROUTINE v_xc( rho, rho_core, rhog_core, etxc, vtxc, v )
+    !----------------------------------------------------------------------------
+    !! Exchange-Correlation potential from charge density.
+    !
+    USE kinds,            ONLY : DP
+    USE constants,        ONLY : e2, eps8
+    USE io_global,        ONLY : stdout
+    USE fft_base,         ONLY : dfftp
+    USE gvect,            ONLY : ngm
+    USE lsda_mod,         ONLY : nspin
+    USE cell_base,        ONLY : omega
+    USE noncollin_module, ONLY : domag
+    USE funct,            ONLY : nlc, dft_is_nonlocc
+    USE scf,              ONLY : scf_type
+    USE xc_lib,           ONLY : xc
+    USE mp_bands,         ONLY : intra_bgrp_comm
+    USE mp,               ONLY : mp_sum
+    !
+    IMPLICIT NONE
+    !
+    TYPE (scf_type), INTENT(INOUT) :: rho
+    !! the valence charge
+    REAL(DP), INTENT(IN) :: rho_core(dfftp%nnr)
+    !! the core charge
+    COMPLEX(DP), INTENT(IN) :: rhog_core(ngm)
+    !! the core charge in reciprocal space
+    REAL(DP), INTENT(OUT) :: v(dfftp%nnr,nspin)
+    !! \(V_{xc}\) potential
+    REAL(DP), INTENT(OUT) :: vtxc
+    !! integral \(V_{xc}\cdot\text{rho}\)
+    REAL(DP), INTENT(OUT) :: etxc
+    !! \(E_{xc}\) energy
+    !
+    ! ... local variables
+    !
+    REAL(DP) :: rhoneg(2), vs
+    REAL(DP) :: rhoup2, rhodw2, rhoneg1, rhoneg2
+    REAL(DP) :: arho, amag, vtxc24
+    REAL(DP), ALLOCATABLE :: ex(:), ec(:)
+    REAL(DP), ALLOCATABLE :: vx(:,:), vc(:,:)
+    ! In order:
+      ! the absolute value of the total charge
+      ! the absolute value of the magnetization
+      ! zeta = amag / arhox
+      ! local exchange energy
+      ! local correlation energy
+      ! local exchange potential
+      ! local correlation potential
+    INTEGER :: ir, ipol, dfftp_nnr
+      ! counter on mesh points
+      ! counter on polarization components
+      ! number of mesh points (=dfftp%nnr)
+    REAL(DP), PARAMETER :: vanishing_charge = 1.D-10, &
+                           vanishing_mag    = 1.D-20
+    !
+    CALL start_clock( 'v_xc' )
+    !
+    dfftp_nnr = dfftp%nnr !to avoid unnecessary copies in acc loop
+    !
+    etxc = 0.D0 ;  rhoneg1 = 0.D0
+    vtxc = 0.D0 ;  rhoneg2 = 0.D0
+    !
+    !$acc data copyin( rho_core, rhog_core, rho ) copyout( v )
+    !$acc data copyin( rho%of_r, rho%of_g )
+    !
+    ALLOCATE( ex(dfftp%nnr), vx(dfftp%nnr,nspin) )
+    ALLOCATE( ec(dfftp%nnr), vc(dfftp%nnr,nspin) )
+    !$acc data create( ex, ec, vx, vc )
+    !
+    !$acc parallel loop
+    DO ir = 1, dfftp_nnr
+      rho%of_r(ir,1) = rho%of_r(ir,1) + rho_core(ir)
+    ENDDO
+    !
+    IF ( nspin == 1 .OR. ( nspin == 4 .AND. .NOT. domag ) ) THEN
+       ! ... spin-unpolarized case
+       !
+       CALL xc( dfftp_nnr, 1, 1, rho%of_r, ex, ec, vx, vc, gpu_args_=.TRUE. )
+       !
+       !$acc parallel loop reduction(+:etxc,vtxc,rhoneg1) present(rho)
+       DO ir = 1, dfftp_nnr
+          v(ir,1) = e2*( vx(ir,1) + vc(ir,1) )
+          etxc = etxc + e2*( ex(ir) + ec(ir) )*rho%of_r(ir,1)
+          rho%of_r(ir,1) = rho%of_r(ir,1) - rho_core(ir)
+          vtxc = vtxc + v(ir,1)*rho%of_r(ir,1)
+          IF (rho%of_r(ir,1) < 0.D0) rhoneg1 = rhoneg1-rho%of_r(ir,1)
+       ENDDO
+       !
+       !
+    ELSEIF ( nspin == 2 ) THEN
+       ! ... spin-polarized case
+       !
+       CALL xc( dfftp_nnr, 2, 2, rho%of_r, ex, ec, vx, vc, gpu_args_=.TRUE. )
+       !
+       !$acc parallel loop reduction(+:etxc,vtxc,rhoneg1,rhoneg2) &
+       !$acc&              present(rho)
+       DO ir = 1, dfftp_nnr
+          v(ir,1) = e2*( vx(ir,1) + vc(ir,1) )
+          v(ir,2) = e2*( vx(ir,2) + vc(ir,2) )
+          etxc = etxc + e2*( (ex(ir) + ec(ir))*rho%of_r(ir,1) )
+          rho%of_r(ir,1) = rho%of_r(ir,1) - rho_core(ir)
+          vtxc = vtxc + ( ( v(ir,1) + v(ir,2) )*rho%of_r(ir,1) + &
+                          ( v(ir,1) - v(ir,2) )*rho%of_r(ir,2) )*0.5d0
+          !
+          rhoup2 = rho%of_r(ir,1)+rho%of_r(ir,2)
+          rhodw2 = rho%of_r(ir,1)-rho%of_r(ir,2)
+          IF (rhoup2 < 0.d0) rhoneg1 = rhoneg1 - rhoup2*0.5d0
+          IF (rhodw2 < 0.d0) rhoneg2 = rhoneg2 - rhodw2*0.5d0
+       ENDDO
+       !
+     ELSEIF ( nspin == 4 ) THEN
+        ! ... noncollinear case
+        !
+        CALL xc( dfftp_nnr, 4, 2, rho%of_r, ex, ec, vx, vc, gpu_args_=.TRUE. )
+        !
+        !$acc parallel loop reduction(+:etxc,vtxc,rhoneg1,rhoneg2) present(rho)
+        DO ir = 1, dfftp_nnr
+           arho = ABS( rho%of_r(ir,1) )
+           IF ( arho < vanishing_charge ) THEN
+             v(ir,1) = 0.d0 ;  v(ir,2) = 0.d0
+             v(ir,3) = 0.d0 ;  v(ir,4) = 0.d0
+             CYCLE
+           ENDIF
+           vs = 0.5D0*( vx(ir,1) + vc(ir,1) - vx(ir,2) - vc(ir,2) )
+           v(ir,1) = e2*( 0.5D0*( vx(ir,1) + vc(ir,1) + vx(ir,2) + vc(ir,2) ) )
+           !
+           amag = SQRT( rho%of_r(ir,2)**2 + rho%of_r(ir,3)**2 + rho%of_r(ir,4)**2 )
+           IF ( amag > vanishing_mag ) THEN
+              v(ir,2) = e2 * vs * rho%of_r(ir,2) / amag
+              v(ir,3) = e2 * vs * rho%of_r(ir,3) / amag
+              v(ir,4) = e2 * vs * rho%of_r(ir,4) / amag
+              vtxc24 = v(ir,2) * rho%of_r(ir,2) + v(ir,3) * rho%of_r(ir,3) + &
+                       v(ir,4) * rho%of_r(ir,4)
+           ELSE
+              v(ir,2) = 0.d0 ;  v(ir,3) = 0.d0 ;  v(ir,4) = 0.d0
+              vtxc24 = 0.d0
+           ENDIF
+           etxc = etxc + e2*( ex(ir) + ec(ir) ) * arho
+           !
+           rho%of_r(ir,1) = rho%of_r(ir,1) - rho_core(ir)
+           IF ( rho%of_r(ir,1) < 0.D0 )  rhoneg1 = rhoneg1 - rho%of_r(ir,1)
+           IF (   amag / arho  > 1.D0 )  rhoneg2 = rhoneg2 + 1.D0/omega
+           vtxc = vtxc + vtxc24 + v(ir,1) * rho%of_r(ir,1)
+        ENDDO
+        !
+    ENDIF
+    !
+    !$acc end data
+    DEALLOCATE( ex, vx )
+    DEALLOCATE( ec, vc )
+    !
+    CALL mp_sum(  rhoneg1 , intra_bgrp_comm )
+    CALL mp_sum(  rhoneg2 , intra_bgrp_comm )
+    !
+    rhoneg1 = rhoneg1 * omega / ( dfftp%nr1*dfftp%nr2*dfftp%nr3 )
+    rhoneg2 = rhoneg2 * omega / ( dfftp%nr1*dfftp%nr2*dfftp%nr3 )
+    !
+    IF ( rhoneg1 > eps8 .OR. rhoneg2 > eps8 ) &
+       WRITE( stdout,'(/,5X,"negative rho (up, down): ",2ES10.3)') rhoneg1, rhoneg2
+    !
+    ! ... energy terms, local-density contribution
+    !
+    vtxc = omega * vtxc / ( dfftp%nr1*dfftp%nr2*dfftp%nr3 )
+    etxc = omega * etxc / ( dfftp%nr1*dfftp%nr2*dfftp%nr3 )
+    !
+    ! ... add gradient corrections (if any)
+    !
+    CALL gradcorr( rho%of_r, rho%of_g, rho_core, rhog_core, etxc, vtxc, v )
+    !
+    !$acc end data
+    !$acc end data
+    !
+    ! ... to avoid NaN in some rare cases (see summations in subroutine delta_e)
+    IF ( nspin==4 .AND. .NOT.domag ) v(:,2:nspin) = 0.D0
+    !
+    ! ... add non local corrections (if any)
+    !
+    IF ( dft_is_nonlocc() ) CALL nlc( rho%of_r, rho_core, nspin, etxc, vtxc, v )
+    !
+    CALL mp_sum(  vtxc , intra_bgrp_comm )
+    CALL mp_sum(  etxc , intra_bgrp_comm )
+    !
+    CALL stop_clock( 'v_xc' )
+    !
+    RETURN
+    !
+  END SUBROUTINE v_xc
+  !
 
 END MODULE one_body_int
