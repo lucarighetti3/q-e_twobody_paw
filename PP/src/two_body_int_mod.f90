@@ -29,9 +29,6 @@ MODULE two_body_int
   COMPLEX(DP), ALLOCATABLE :: rhowann(:,:,:,:)
   !! Periodic part of the Wannier orbital density rho_q(r)
 
-  COMPLEX(DP), ALLOCATABLE :: rhowann_opt(:,:,:,:)
-  !! Same as rhowann, in the disentangled (optimal) gauge
-
   COMPLEX(DP), ALLOCATABLE :: rho_ks(:,:,:,:)
   !! Orbital density rho_q(r) in KS gauge, real space
 
@@ -383,9 +380,11 @@ CONTAINS
     COMPLEX(DP) :: evc0_kq(npwx * npol, nbnd)
     REAL(DP)    :: g_vect(3)
 
-    COMPLEX(DP) :: evc_k_g(npwx * npol),  evc_k_r(dffts%nnr, npol),  phase(dffts%nnr)
+    COMPLEX(DP) :: evc_k_g(npwx * npol),  phase(dffts%nnr)
     COMPLEX(DP) :: evc_kq_g(npwx * npol), evc_kq_r(dffts%nnr, npol)
     COMPLEX(DP) :: rho_ks_nm(dffts%nnr, nrho)
+    ! Per-mband real-space u_k(r), precomputed once per k to avoid redundant FFTs
+    COMPLEX(DP), ALLOCATABLE :: evc_k_r_all(:,:,:)
 
     INTEGER, EXTERNAL :: global_kpoint_index
     INTEGER :: global_ik, ik_eff
@@ -396,10 +395,11 @@ CONTAINS
         WRITE(stdout, '(/, 5X, "INFO: Computing density with 2 indexes")')
 
     IF (ALLOCATED(rhowann))     rhowann     = ZERO
-    IF (ALLOCATED(rhowann_opt)) rhowann_opt = ZERO
     IF (ALLOCATED(rho_bec))     rho_bec     = ZERO
     IF (ALLOCATED(rho_bec_opt)) rho_bec_opt = ZERO
     IF (ALLOCATED(rho_ks))      rho_ks      = ZERO
+
+    ALLOCATE(evc_k_r_all(dffts%nnr, npol, nbnd_eff))
 
     DO ik = 1, nks
       IF (lsda) current_spin = isk(ik)
@@ -432,8 +432,15 @@ CONTAINS
         CALL compute_becpsi(npw_kq, igk_k_all(:, ikq), xk(:, ikq), evc0_kq, becpsi)
       END IF
 
-      dim_ks = nbnd_eff 
-      
+      dim_ks = nbnd_eff
+
+      ! Precompute u_k(r) for every mband once: it depends only on mband
+      DO mband = 1, dim_ks
+        evc_k_g(:) = evc0(:, mband+(iband_start-1))
+        evc_k_r_all(:,:,mband) = ZERO
+        CALL invfft_wave(npwx, npw_k, igk_k(:, ik), evc_k_g, evc_k_r_all(:,:,mband))
+      END DO
+
       DO nband = 1, dim_ks
         !! iband_start is the index of the first band, default is 1
         evc_kq_g(:)   = evc0_kq(:, nband+(iband_start-1))
@@ -442,14 +449,9 @@ CONTAINS
         CALL invfft_wave(npwx, npw_kq, igk_k_all(:, ikq), evc_kq_g, evc_kq_r)
 
         DO mband = 1, dim_ks
-          evc_k_g(:)   = evc0(:, mband+(iband_start-1))
-          evc_k_r(:,:) = ZERO
-
-          CALL invfft_wave(npwx, npw_k, igk_k(:, ik), evc_k_g, evc_k_r)
-
           ! rho_q(r) = sum_k conj(u_k) * u_{k+q} * phase / omega
           DO ip = 1, npol
-            rho_ks_nm(:, 1) = CONJG(evc_k_r(:, ip)) * evc_kq_r(:, ip) * phase(:) / omega
+            rho_ks_nm(:, 1) = CONJG(evc_k_r_all(:, ip, mband)) * evc_kq_r(:, ip) * phase(:) / omega
           END DO
 
           IF (doublegrid) THEN
@@ -472,6 +474,8 @@ CONTAINS
         rhowann(:, :, :, 1) = rhowann(:, :, :, 1) + rho_ks(:, :, :, 1) / nkstot_eff
       END IF
     END DO  ! ik
+
+    DEALLOCATE(evc_k_r_all)
 
     ! Sum over pools
     CALL mp_sum(rhowann, inter_pool_comm)
@@ -511,8 +515,8 @@ CONTAINS
     INTEGER :: dim_ks, ir, nband, mband, iband, jband
     LOGICAL :: uni_opt
 
-    ! Persistent work arrays to avoid per-call allocation
-    COMPLEX(DP), ALLOCATABLE, SAVE :: w_temp1(:,:), w_temp2(:,:)
+    ! r_opt holds the optimal-gauge density for a SINGLE grid point
+    COMPLEX(DP), ALLOCATABLE, SAVE :: w_temp1(:,:), w_temp2(:,:), r_opt(:,:)
     INTEGER, SAVE :: w_dim_ks = 0, w_num_wann = 0
 
     uni_opt = .TRUE.
@@ -523,27 +527,15 @@ CONTAINS
     IF (w_dim_ks /= dim_ks .OR. w_num_wann /= num_wann) THEN
       IF (ALLOCATED(w_temp1)) DEALLOCATE(w_temp1)
       IF (ALLOCATED(w_temp2)) DEALLOCATE(w_temp2)
+      IF (ALLOCATED(r_opt))   DEALLOCATE(r_opt)
       ALLOCATE(w_temp1(dim_ks, num_wann))
       ALLOCATE(w_temp2(dim_ks, num_wann))
+      ALLOCATE(r_opt(num_wann, num_wann))
       w_dim_ks   = dim_ks
       w_num_wann = num_wann
     END IF
 
-    ! --- First rotation: KS -> optimal Wannier gauge ---
-    ! rhowann_opt(ir,:,:) += U_opt(ik)^dag * (rho_ks / Nk) * U_opt(ikq)
-    rhowann_opt = ZERO
     rho_bec_opt = ZERO
-
-    DO ir = 1, dfftp%nnr
-      w_temp1(:,:) = MATMUL( &
-          rho_ks(ir, 1:dim_ks, 1:dim_ks, 1) / nkstot_eff, &
-          unimatrx_opt(1:dim_ks, 1:num_wann, ikq))
-      w_temp2(:,:) = MATMUL( &
-          CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks, 1:num_wann, ik_eff))), &
-          w_temp1(:,:))
-      rhowann_opt(ir, 1:num_wann, 1:num_wann, 1) = &
-          rhowann_opt(ir, 1:num_wann, 1:num_wann, 1) + w_temp2(:,:)
-    END DO
 
     IF (okpaw) THEN
       DO nband = 1, dim_ks
@@ -557,11 +549,21 @@ CONTAINS
       END DO
     END IF
 
-    ! --- Second rotation: optimal -> final Wannier gauge ---
-    ! rhowann(ir,:,:) += U(ik)^dag * rhowann_opt * U(ikq)
+    ! --- Density rotation: KS -> optimal -> final Wannier gauge ---
+    ! The two rotations are fused per grid point ir
+    !   r_opt(ir)    = U_opt(ik)^dag * (rho_ks(ir) / Nk) * U_opt(ikq)
+    !   rhowann(ir) += U(ik)^dag * r_opt(ir) * U(ikq)
     DO ir = 1, dfftp%nnr
+      ! First rotation: KS -> optimal gauge
+      w_temp1(1:dim_ks, 1:num_wann) = MATMUL( &
+          rho_ks(ir, 1:dim_ks, 1:dim_ks, 1) / nkstot_eff, &
+          unimatrx_opt(1:dim_ks, 1:num_wann, ikq))
+      r_opt(1:num_wann, 1:num_wann) = MATMUL( &
+          CONJG(TRANSPOSE(unimatrx_opt(1:dim_ks, 1:num_wann, ik_eff))), &
+          w_temp1(1:dim_ks, 1:num_wann))
+      ! Second rotation: optimal -> final gauge
       w_temp1(1:num_wann, 1:num_wann) = MATMUL( &
-          rhowann_opt(ir, 1:num_wann, 1:num_wann, 1), &
+          r_opt(1:num_wann, 1:num_wann), &
           unimatrx(1:num_wann, 1:num_wann, ikq))
       w_temp2(1:num_wann, 1:num_wann) = MATMUL( &
           CONJG(TRANSPOSE(unimatrx(1:num_wann, 1:num_wann, ik_eff))), &
@@ -570,6 +572,7 @@ CONTAINS
           rhowann(ir, 1:num_wann, 1:num_wann, 1) + w_temp2(1:num_wann, 1:num_wann)
     END DO
 
+    ! --- PAW bec: second rotation (optimal -> final) ---
     IF (okpaw) THEN
       uni_opt = .FALSE.
       DO nband = 1, num_wann

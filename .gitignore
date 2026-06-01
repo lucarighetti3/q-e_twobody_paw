@@ -49,3 +49,5 @@ EPW/src/tmp
 LAXlib/*.fh
 **/CRASH
 **/pwscf.xml
+
+CLAUDE.md

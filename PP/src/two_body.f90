@@ -11,10 +11,9 @@ PROGRAM two_body
   !! The integral is split into a plane-wave part and an optional PAW one-center correction.
 
   USE kinds,              ONLY : DP
-  USE io_global,          ONLY : stdout
+  USE io_global,          ONLY : stdout, ionode
   USE becmod,             ONLY : deallocate_bec_type
-  USE control_kcw,        ONLY : nkstot_eff, nrho, nqstot, read_unitary_matrix, &
-                                  iuwfc_wann, iuwfc_wann_allk
+  USE control_kcw,        ONLY : nkstot_eff, nrho, nqstot, iuwfc_wann, iuwfc_wann_allk
   USE units_lr,           ONLY : iuwfc
   USE uspp,               ONLY : okvan
   USE wvfct,              ONLY : nbnd
@@ -22,11 +21,13 @@ PROGRAM two_body
   USE buffers,            ONLY : close_buffer
   USE environment,        ONLY : environment_start, environment_end
   USE mp_global,          ONLY : mp_startup
+  USE mp_images,          ONLY : my_image_id, nimage, inter_image_comm
+  USE mp,                 ONLY : mp_sum
   USE fft_base,           ONLY : dfftp
   USE paw_exx,            ONLY : PAW_init_fock_kernel
   USE two_body_int,       ONLY : one_center_int, build_rhowann, rhowann, write_coulomb, &
                                   allocate_bec_var, becpsi, becphi, rho_bec, iband_start, rho_ks,     &
-                                  rhowann_opt, allocate_pw_vars, calc_potential_jb,       &
+                                  allocate_pw_vars, calc_potential_jb,       &
                                   calc_rhog_ia, integrate_pw, nbnd_eff
   USE one_body_int,       ONLY : compute_one_body_matrix, write_one_body
 
@@ -45,7 +46,7 @@ PROGRAM two_body
   ! 1. Initialise MPI environment
   ! ---------------------------------------------------------------------------
 #if defined(__MPI)
-  CALL mp_startup()
+  CALL mp_startup(start_images=.TRUE.)   ! set up image layer (-ni) for the q-loop
 #endif
   CALL environment_start('TWO_BODY_INT')
 
@@ -66,11 +67,6 @@ PROGRAM two_body
   nrho = 1
   ALLOCATE(rhowann(dfftp%nnr, num_bands, num_bands, nrho))
   rhowann = CMPLX(0.D0, 0.D0, kind=DP)
-
-  IF (read_unitary_matrix) THEN
-    ALLOCATE(rhowann_opt(dfftp%nnr, num_bands, num_bands, nrho))
-    rhowann_opt = CMPLX(0.D0, 0.D0, kind=DP)
-  END IF
 
   nbnd_eff = nbnd - (iband_start - 1)
   
@@ -113,8 +109,13 @@ PROGRAM two_body
 
   ! ---------------------------------------------------------------------------
   ! 7. Main loop over q-points
+  !    The q-loop is distributed across images (-ni): each image handles a
+  !    round-robin subset of q-points and accumulates its partial integrals;
+  !    the partial sums are combined over inter_image_comm after the loop.
+  !    Pools (-nk) keep parallelising the k-loop / FFT grid inside build_rhowann.
   ! ---------------------------------------------------------------------------
   DO iq = 1, nqs
+    IF (MOD(iq - 1, nimage) /= my_image_id) CYCLE  ! q assigned to another image
     CALL kcw_allocate_q()
     CALL build_rhowann(iq, num_bands)
 
@@ -159,21 +160,31 @@ PROGRAM two_body
     CALL kcw_deallocate_q()
   END DO  ! iq
 
+  ! Combine the per-image partial sums over the q-points
+  CALL mp_sum(Vintegral,      inter_image_comm)
+  CALL mp_sum(total_integral, inter_image_comm)
+
   ! ---------------------------------------------------------------------------
   ! 8. Write output and clean up
   ! ---------------------------------------------------------------------------
-  CALL write_coulomb(Vintegral, total_integral, num_bands)
+  IF (ionode) CALL write_coulomb(Vintegral, total_integral, num_bands)
 
   IF (okpaw .OR. okvan) THEN
     CALL deallocate_bec_type(becpsi)
     CALL deallocate_bec_type(becphi)
   END IF
   DEALLOCATE(rhowann)
-  IF (ALLOCATED(rhowann_opt)) DEALLOCATE(rhowann_opt)
   IF (ALLOCATED(rho_bec))     DEALLOCATE(rho_bec)
 
   WRITE(stdout, '(/, 5X, "INFO: Closing buffers")')
-  CALL close_buffer(iuwfc, 'delete')
+  ! iuwfc ('wfc') is pw.x's shared file: only image 0 deletes it, the others
+  ! just close their handle, to avoid a delete race across images.
+  IF (my_image_id == 0) THEN
+    CALL close_buffer(iuwfc, 'delete')
+  ELSE
+    CALL close_buffer(iuwfc, 'keep')
+  END IF
+  ! The Wannier buffers use per-image file names, so deletion never races.
   CALL close_buffer(iuwfc_wann_allk, 'delete')
   CALL close_buffer(iuwfc_wann, 'delete')
 
@@ -195,6 +206,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   USE io_global,            ONLY : stdout, ionode, ionode_id
   USE io_files,             ONLY : prefix, tmp_dir
   USE mp_global,            ONLY : intra_image_comm
+  USE mp_images,            ONLY : my_image_id, nimage
   USE mp_pools,             ONLY : intra_pool_comm
   USE mp,                   ONLY : mp_bcast
   USE control_lr,           ONLY : lrpa
@@ -222,6 +234,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
 
   CHARACTER(LEN=256), EXTERNAL :: trimcheck
   CHARACTER(LEN=256) :: outdir
+  CHARACTER(LEN=16)  :: img_ext
   INTEGER  :: ios, iq, ik, lrwfc, nqs
   LOGICAL  :: exst, exst_mem, do_comp_mt_kcw
 
@@ -402,10 +415,21 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   ! -------------------------------------------------------------------------
   num_wann = nbnd
 
+  ! With image (-ni) parallelisation, each image must use private scratch files
+  ! for the buffers it creates: the on-disk buffer name only carries the
+  ! intra-image rank (nd_nmbr = me_image+1), so images would otherwise collide
+  ! on the same files in the shared tmp_dir. The 'wfc' buffer (iuwfc) reads
+  ! pw.x's shared files and is left untouched.
+  IF (nimage > 1) THEN
+    WRITE(img_ext, '("_i", I0)') my_image_id
+  ELSE
+    img_ext = ''
+  END IF
+
   iuwfc_wann = 21
   io_level   = 1
   lrwfc      = num_wann * npwx * npol
-  CALL open_buffer(iuwfc_wann, 'wfc_wann', lrwfc, io_level, exst)
+  CALL open_buffer(iuwfc_wann, 'wfc_wann'//TRIM(img_ext), lrwfc, io_level, exst)
   IF (kcw_iverbosity > 1) &
       WRITE(stdout, '(/, 5X, "INFO: Buffer for WFs, OPENED")')
 
@@ -413,7 +437,7 @@ SUBROUTINE setup_two_body(num_bands, one_body)
   iuwfc_wann_allk = 210
   io_level        = 1
   lrwfc           = num_wann * npwx * npol
-  CALL open_buffer(iuwfc_wann_allk, 'wfc_wann_allk', lrwfc, io_level, exst)
+  CALL open_buffer(iuwfc_wann_allk, 'wfc_wann_allk'//TRIM(img_ext), lrwfc, io_level, exst)
   IF (kcw_iverbosity > 1) &
       WRITE(stdout, '(/, 5X, "INFO: Buffer for WFs ALL-k, OPENED")')
 
