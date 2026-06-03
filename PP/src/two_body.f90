@@ -25,11 +25,11 @@ PROGRAM two_body
   USE mp,                 ONLY : mp_sum
   USE fft_base,           ONLY : dfftp
   USE paw_exx,            ONLY : PAW_init_fock_kernel
-  USE two_body_int,       ONLY : one_center_int, build_rhowann, rhowann, write_coulomb, &
-                                  allocate_bec_var, becpsi, becphi, rho_bec, iband_start, rho_ks,     &
+  USE two_body_int,       ONLY : one_center_int, build_wann_basis, rho_of_q, rhowann, write_coulomb, &
+                                  allocate_bec_var, becpsi, becphi, rho_bec, iband_start,     &
                                   allocate_pw_vars, calc_potential_jb,       &
-                                  calc_rhog_ia, integrate_pw, nbnd_eff
-  USE two_body_int_2ind,  ONLY : build_rhowann_2ind, write_coulomb_2ind,     &
+                                  calc_rhog_ia, integrate_pw, nbnd_eff, iubec_wann_allk
+  USE two_body_int_2ind,  ONLY : rho_of_q_1ind, write_coulomb_2ind,          &
                                   allocate_rho_2ind, allocate_bec_2ind,       &
                                   deallocate_rho_2ind, calc_potential_j,      &
                                   precompute_rhog_i, integrate_pw_i, one_center_int_2ind
@@ -75,9 +75,6 @@ PROGRAM two_body
   ELSE
     ALLOCATE(rhowann(dfftp%nnr, num_bands, num_bands, nrho))
     rhowann = CMPLX(0.D0, 0.D0, kind=DP)
-
-    ALLOCATE(rho_ks(dfftp%nnr, nbnd_eff, nbnd_eff, nrho))
-    rho_ks = CMPLX(0.D0, 0.D0, kind=DP)
   END IF
 
   ! ---------------------------------------------------------------------------
@@ -115,6 +112,13 @@ PROGRAM two_body
   nqs    = nqstot
 
   ! ---------------------------------------------------------------------------
+  ! 5. Build the Wannier-gauge basis ONCE (rotate wfc + <beta|psi> per k).
+  !    Rotated wfc go to iuwfc_wann / iuwfc_wann_allk, rotated overlaps to
+  !    iubec_wann_allk; the q-loop then never rotates again.
+  ! ---------------------------------------------------------------------------
+  CALL build_wann_basis(num_bands)
+
+  ! ---------------------------------------------------------------------------
   ! 6. One-body matrix elements in the Wannier basis
   ! ---------------------------------------------------------------------------
   IF (one_body) THEN
@@ -135,7 +139,7 @@ PROGRAM two_body
       ! ----------------------------------------------------------------------
       ! Reduced two-index path: compute only V_ijij = (ii|jj).
       ! ----------------------------------------------------------------------
-      CALL build_rhowann_2ind(iq, num_bands)
+      CALL rho_of_q_1ind(iq, num_bands)
 
       CALL precompute_rhog_i(num_bands)
 
@@ -179,7 +183,7 @@ PROGRAM two_body
       ! ----------------------------------------------------------------------
       ! Full four-index path: compute V_ijab.
       ! ----------------------------------------------------------------------
-      CALL build_rhowann(iq, num_bands)
+      CALL rho_of_q(iq, num_bands)
 
       WRITE(stdout, '(5X, A, I4)') 'Computing 4-index integral for q =', iq
 
@@ -264,6 +268,7 @@ PROGRAM two_body
   ! The Wannier buffers use per-image file names, so deletion never races.
   CALL close_buffer(iuwfc_wann_allk, 'delete')
   CALL close_buffer(iuwfc_wann, 'delete')
+  IF (okpaw .OR. okvan) CALL close_buffer(iubec_wann_allk, 'delete')
 
   CALL print_clock(' ')   ! dump ALL accumulated clocks with call counts
   CALL environment_end('TWO_BODY_INT')
@@ -290,7 +295,7 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   USE control_lr,           ONLY : lrpa
   USE input_parameters,     ONLY : assume_isolated
   USE units_lr,             ONLY : iuwfc
-  USE uspp,                 ONLY : okvan
+  USE uspp,                 ONLY : okvan, nkb
   USE paw_variables,        ONLY : okpaw
   USE exx_base,             ONLY : exx_mp_init, exx_grid_init
   USE mp_exx,               ONLY : mp_start_exx
@@ -303,7 +308,7 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   USE wvfct,                ONLY : nbnd, npwx
   USE noncollin_module,     ONLY : npol
   USE command_line_options, ONLY : nband_, ntg_
-  USE two_body_int,         ONLY : iband_start
+  USE two_body_int,         ONLY : iband_start, iubec_wann_allk
 
   IMPLICIT NONE
 
@@ -524,6 +529,16 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   CALL open_buffer(iuwfc_wann_allk, 'wfc_wann_allk'//TRIM(img_ext), lrwfc, io_level, exst)
   IF (kcw_iverbosity > 1) &
       WRITE(stdout, '(/, 5X, "INFO: Buffer for WFs ALL-k, OPENED")')
+
+  ! Buffer for the all-k rotated projector overlaps <beta|w_i,k> (US/PAW only)
+  IF (okvan .OR. okpaw) THEN
+    iubec_wann_allk = 211
+    io_level        = 1
+    lrwfc           = nkb * num_wann
+    CALL open_buffer(iubec_wann_allk, 'bec_wann_allk'//TRIM(img_ext), lrwfc, io_level, exst)
+    IF (kcw_iverbosity > 1) &
+        WRITE(stdout, '(/, 5X, "INFO: Buffer for <beta|w> ALL-k, OPENED")')
+  END IF
 
   ! -------------------------------------------------------------------------
   ! Initialise auxiliary arrays
