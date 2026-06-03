@@ -146,8 +146,12 @@ PROGRAM two_body
         j_bnd = band_indexes(j_ind)
 
         ! Precompute potential for the diagonal density rho_jj
+        CALL start_clock('calc_potential_j')
         CALL calc_potential_j(iq, j_bnd)
-
+        CALL stop_clock('calc_potential_j')
+        CALL print_clock('calc_potential_j')
+        
+        CALL start_clock('i_loop')
         DO i_ind = 1, num_bands
           i_bnd = band_indexes(i_ind)
 
@@ -167,6 +171,8 @@ PROGRAM two_body
               total_integral_ij(:, i_bnd, j_bnd) &
               + pw_integral(:) + one_center_integral(:)
         END DO  ! i
+        CALL stop_clock('i_loop')
+        CALL print_clock('i_loop')
       END DO  ! j
 
     ELSE
@@ -259,6 +265,7 @@ PROGRAM two_body
   CALL close_buffer(iuwfc_wann_allk, 'delete')
   CALL close_buffer(iuwfc_wann, 'delete')
 
+  CALL print_clock(' ')   ! dump ALL accumulated clocks with call counts
   CALL environment_end('TWO_BODY_INT')
   CALL stop_pp
 

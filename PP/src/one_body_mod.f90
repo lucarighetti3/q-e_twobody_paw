@@ -286,8 +286,8 @@ CONTAINS
 
       CALL mp_sum(d_ks, intra_bgrp_comm)
 
-      WRITE(stdout, *) 'Computed local V_Hxc matrix elements in KS basis for k-point', &
-          ik_eff, d_ks(1, 1), d_ks(2, 2)
+      ! WRITE(stdout, *) 'Computed local V_Hxc matrix elements in KS basis for k-point', &
+      !    ik_eff, d_ks(1, 1), d_ks(2, 2)
 
       ! Add US / PAW non-local contributions
       IF (okvan .OR. okpaw) THEN
@@ -295,7 +295,7 @@ CONTAINS
         CALL add_paw(d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
       END IF
 
-      WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2), d_ks(1, 2)
+      ! WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2), d_ks(1, 2)
 
       ! Rotate to Wannier basis: V_wann = U^dag * V_ks * U
       CALL ZGEMM('N', 'N', nbnd_eff, num_wann, nbnd_eff, (1.0D0, 0.0D0), &

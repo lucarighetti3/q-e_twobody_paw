@@ -459,6 +459,7 @@ CONTAINS
         ! ===================================================================
         rho_ks_blk = ZERO
 
+        CALL start_clock('invfft_k_all')
         ! Precompute u_k(r) for every mband once (depends only on mband)
         DO mband = 1, dim_ks
           evc_k_g(:)             = evc0(:, mband+(iband_start-1))
@@ -466,6 +467,9 @@ CONTAINS
           CALL invfft_wave(npwx, npw_k, igk_k(:, ik), evc_k_g, evc_k_r_all(:,:,mband))
         END DO
 
+        CALL stop_clock('invfft_k_all')
+
+        CALL start_clock('invfft_kq_all')
         DO nband = 1, dim_ks
           evc_kq_g(:)   = evc0_kq(:, nband+(iband_start-1))
           evc_kq_r(:,:) = ZERO
@@ -490,14 +494,22 @@ CONTAINS
             END IF
           END DO  ! mband
         END DO  ! nband
+        CALL stop_clock('invfft_kq_all')
 
         num_wann = num_bands
 
+        CALL start_clock('rotate_rho_ks')
         ! Exact KS -> Wannier rotation, diagonal output
         CALL rotate_rho_ks_2ind(ik_eff, ikq, rho_ks_blk, dim_ks, num_bands)
+
+        CALL stop_clock('rotate_rho_ks')
       END IF
     END DO  ! ik
 
+    CALL print_clock('invfft_k_all')
+    CALL print_clock('invfft_kq_all')
+    CALL print_clock('rotate_rho_ks')
+    
     IF (ALLOCATED(evc_k_r_all)) DEALLOCATE(evc_k_r_all)
     IF (ALLOCATED(rho_ks_blk))  DEALLOCATE(rho_ks_blk)
     IF (ALLOCATED(rho_bec_opt)) DEALLOCATE(rho_bec_opt)

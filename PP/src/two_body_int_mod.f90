@@ -405,6 +405,7 @@ CONTAINS
       IF (lsda) current_spin = isk(ik)
       IF (lsda .AND. current_spin /= spin_component) CYCLE
 
+      WRITE(stdout, '(/, 5X, "INFO: Processing k-point ", I5) ') ik 
       WRITE(stdout, '(5X, "INFO: spin component = ", I3)') spin_component
 
       global_ik = global_kpoint_index(nkstot, ik)
@@ -434,6 +435,7 @@ CONTAINS
 
       dim_ks = nbnd_eff
 
+      CALL start_clock ('rho_of_q_FFTs')
       ! Precompute u_k(r) for every mband once: it depends only on mband
       DO mband = 1, dim_ks
         evc_k_g(:) = evc0(:, mband+(iband_start-1))
@@ -441,6 +443,9 @@ CONTAINS
         CALL invfft_wave(npwx, npw_k, igk_k(:, ik), evc_k_g, evc_k_r_all(:,:,mband))
       END DO
 
+      CALL stop_clock('rho_of_q_FFTs')
+
+      CALL start_clock('rho_of_q_2ind_FFTs')
       DO nband = 1, dim_ks
         !! iband_start is the index of the first band, default is 1
         evc_kq_g(:)   = evc0_kq(:, nband+(iband_start-1))
@@ -465,14 +470,21 @@ CONTAINS
           END IF
         END DO  ! mband
       END DO  ! nband
-
+      CALL stop_clock('rho_of_q_2ind_FFTs')
       num_wann = num_bands
 
+      CALL start_clock('rho_of_q_rotation')
       IF (read_unitary_matrix) THEN
         CALL rotate_rho_ks(ik_eff, ikq)
       ELSE
         rhowann(:, :, :, 1) = rhowann(:, :, :, 1) + rho_ks(:, :, :, 1) / nkstot_eff
       END IF
+      CALL stop_clock('rho_of_q_rotation')
+
+      CALL print_clock('rho_of_q_rotation')
+      CALL print_clock('rho_of_q_2ind_FFTs')
+      CALL print_clock('rho_of_q_FFTs')
+
     END DO  ! ik
 
     DEALLOCATE(evc_k_r_all)
@@ -483,6 +495,7 @@ CONTAINS
 
     CALL stop_clock('rho_of_q')
     CALL print_clock('rho_of_q')
+    
 
   END SUBROUTINE rho_of_q_2ind
 
