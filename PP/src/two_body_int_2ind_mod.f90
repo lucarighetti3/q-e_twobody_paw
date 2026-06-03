@@ -529,20 +529,35 @@ CONTAINS
                               has_disentangle
     USE two_body_int,  ONLY : nbnd_eff
     USE paw_variables, ONLY : okpaw
+    USE io_global,     ONLY : stdout
 
     IMPLICIT NONE
 
-    INTEGER,     INTENT(IN) :: ik_eff, ikq, dim_ks, num_bands
-    COMPLEX(DP), INTENT(IN) :: rho_ks_blk(:,:,:,:)
+    INTEGER,     INTENT(IN)            :: ik_eff, ikq, dim_ks, num_bands
+    COMPLEX(DP), INTENT(IN), CONTIGUOUS :: rho_ks_blk(:,:,:,:)
 
     INTEGER :: ir, iband, nband, mband, jband, dks
+    INTEGER :: i, nnr, lda_blk
     LOGICAL :: uni_opt
-    COMPLEX(DP), ALLOCATABLE :: w_temp1(:,:), w_temp2(:,:), r_opt(:,:)
+    LOGICAL, PARAMETER :: verify_rotate = .FALSE.
+    COMPLEX(DP) :: alpha
+    COMPLEX(DP), PARAMETER :: one_c = (1.0_DP, 0.0_DP), zero_c = (0.0_DP, 0.0_DP)
+    COMPLEX(DP), ALLOCATABLE :: CL(:,:), CR(:,:), CLc(:,:), tcol(:,:)
 
     dks = nbnd_eff
     IF (.NOT. has_disentangle) dks = num_wann
 
-    ALLOCATE(w_temp1(dks, num_wann), w_temp2(dks, num_wann), r_opt(num_wann, num_wann))
+    nnr     = SIZE(rho_ks_blk, 1)
+    lda_blk = SIZE(rho_ks_blk, 1) * SIZE(rho_ks_blk, 2)
+    alpha   = CMPLX(1.0_DP / REAL(nkstot_eff, DP), 0.0_DP, KIND=DP)
+
+    ALLOCATE(CL(dks, num_wann), CR(dks, num_wann), CLc(dks, num_wann))
+    ALLOCATE(tcol(nnr, dks))
+    CL  = MATMUL(unimatrx_opt(1:dks, 1:num_wann, ik_eff), &
+                 unimatrx(1:num_wann, 1:num_wann, ik_eff))
+    CR  = MATMUL(unimatrx_opt(1:dks, 1:num_wann, ikq), &
+                 unimatrx(1:num_wann, 1:num_wann, ikq))
+    CLc = CONJG(CL)
 
     ! --- PAW bec: first rotation (KS -> optimal gauge) ---
     IF (okpaw) THEN
@@ -559,24 +574,47 @@ CONTAINS
       END DO
     END IF
 
-    ! --- Density rotation: KS -> optimal -> final gauge, diagonal kept ---
-    DO ir = 1, dfftp%nnr
-      w_temp1(1:dks, 1:num_wann) = MATMUL( &
-          rho_ks_blk(ir, 1:dks, 1:dks, 1) / nkstot_eff, &
-          unimatrx_opt(1:dks, 1:num_wann, ikq))
-      r_opt(1:num_wann, 1:num_wann) = MATMUL( &
-          CONJG(TRANSPOSE(unimatrx_opt(1:dks, 1:num_wann, ik_eff))), &
-          w_temp1(1:dks, 1:num_wann))
-      w_temp1(1:num_wann, 1:num_wann) = MATMUL( &
-          r_opt(1:num_wann, 1:num_wann), &
-          unimatrx(1:num_wann, 1:num_wann, ikq))
-      w_temp2(1:num_wann, 1:num_wann) = MATMUL( &
-          CONJG(TRANSPOSE(unimatrx(1:num_wann, 1:num_wann, ik_eff))), &
-          w_temp1(1:num_wann, 1:num_wann))
-      DO iband = 1, num_wann
-        rho_wann(ir, iband, 1) = rho_wann(ir, iband, 1) + w_temp2(iband, iband)
+    ! --- Density rotation: KS -> Wannier gauge, diagonal kept (fused + BLAS) ---
+    ! Only the diagonal i of (Uo(ik)U(ik))^H (rho_ks/Nk) (Uo(ikq)U(ikq)) is kept:
+    !   per i:  tcol(ir,m) = (1/Nk) sum_n rho_ks_blk(ir,m,n) CR(n,i)   [ZGEMV]
+    !           rho_wann(ir,i) += sum_m tcol(ir,m) conjg(CL(m,i))      [ZGEMV]
+    IF (verify_rotate) THEN
+      ! Debug-only: recompute via the original per-grid-point transform and
+      ! report the largest deviation. Dead code when verify_rotate = .FALSE.
+      BLOCK
+        COMPLEX(DP), ALLOCATABLE :: w1(:,:), ro(:,:), w2(:,:), rd(:,:)
+        REAL(DP) :: maxdiff
+        ALLOCATE(w1(dks, num_wann), ro(num_wann, num_wann), w2(num_wann, num_wann))
+        ALLOCATE(rd(nnr, num_wann))
+        DO i = 1, num_wann
+          CALL ZGEMV('N', nnr*dks, dks, alpha, rho_ks_blk(1,1,1,1), lda_blk, &
+                     CR(1,i), 1, zero_c, tcol, 1)
+          CALL ZGEMV('N', nnr, dks, one_c, tcol, nnr, CLc(1,i), 1, zero_c, rd(1,i), 1)
+        END DO
+        maxdiff = 0.0_DP
+        DO ir = 1, nnr
+          w1 = MATMUL(rho_ks_blk(ir,1:dks,1:dks,1) / nkstot_eff, &
+                      unimatrx_opt(1:dks,1:num_wann,ikq))
+          ro = MATMUL(CONJG(TRANSPOSE(unimatrx_opt(1:dks,1:num_wann,ik_eff))), w1)
+          w1(1:num_wann,1:num_wann) = MATMUL(ro, unimatrx(1:num_wann,1:num_wann,ikq))
+          w2 = MATMUL(CONJG(TRANSPOSE(unimatrx(1:num_wann,1:num_wann,ik_eff))), &
+                      w1(1:num_wann,1:num_wann))
+          DO iband = 1, num_wann
+            maxdiff = MAX(maxdiff, ABS(rd(ir,iband) - w2(iband,iband)))
+          END DO
+        END DO
+        WRITE(stdout,'(5X,A,ES12.3)') &
+            'INFO: verify rotate_rho_ks_2ind, max|new-ref| = ', maxdiff
+        rho_wann(:,1:num_wann,1) = rho_wann(:,1:num_wann,1) + rd
+        DEALLOCATE(w1, ro, w2, rd)
+      END BLOCK
+    ELSE
+      DO i = 1, num_wann
+        CALL ZGEMV('N', nnr*dks, dks, alpha, rho_ks_blk(1,1,1,1), lda_blk, &
+                   CR(1,i), 1, zero_c, tcol, 1)
+        CALL ZGEMV('N', nnr, dks, one_c, tcol, nnr, CLc(1,i), 1, one_c, rho_wann(1,i,1), 1)
       END DO
-    END DO
+    END IF
 
     ! --- PAW bec: second rotation (optimal -> final), diagonal kept ---
     IF (okpaw) THEN
@@ -590,7 +628,7 @@ CONTAINS
       END DO
     END IF
 
-    DEALLOCATE(w_temp1, w_temp2, r_opt)
+    DEALLOCATE(CL, CR, CLc, tcol)
 
   END SUBROUTINE rotate_rho_ks_2ind
 
