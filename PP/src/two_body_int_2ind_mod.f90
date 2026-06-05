@@ -453,8 +453,8 @@ CONTAINS
     DO j_bnd = 1, num_bands
       DO i_bnd = 1, num_bands
         DO is = 1, nspin_mag
-          WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') &
-              i_bnd, j_bnd, i_bnd, j_bnd, &
+          WRITE(iun_coulomb, '(2I5, 3X, 2ES24.16)') &
+              i_bnd, j_bnd, &
               REAL(Vintegral(is, i_bnd, j_bnd)), &
               AIMAG(Vintegral(is, i_bnd, j_bnd))
         END DO
@@ -469,14 +469,14 @@ CONTAINS
 
     WRITE(iun_coulomb, '(A, I5)') &
         '# Coulomb matrix elements U_ijij, num_bands = ', num_bands
-    WRITE(iun_coulomb, '(A5, A5, A5, A5, 3X, A24, A24)') &
-        '#   i', 'j', 'a', 'b', 'Re(h_ij)', 'Im(h_ij)'
+    WRITE(iun_coulomb, '(A5, A5, 3X, A24, A24)') &
+        '#   i', 'j', 'Re(h_ij)', 'Im(h_ij)'
 
     DO j_bnd = 1, num_bands
       DO i_bnd = 1, num_bands
         DO is = 1, nspin_mag
-          WRITE(iun_coulomb, '(4I5, 3X, 2ES24.16)') &
-              i_bnd, j_bnd, i_bnd, j_bnd, &
+          WRITE(iun_coulomb, '(2I5, 3X, 2ES24.16)') &
+              i_bnd, j_bnd, &
               REAL(total_integral(is, i_bnd, j_bnd)), &
               AIMAG(total_integral(is, i_bnd, j_bnd))
         END DO
