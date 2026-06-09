@@ -570,11 +570,6 @@ CONTAINS
           END DO
         END DO
       END IF
-      CALL stop_clock('rho_of_q_rotation')
-
-      CALL print_clock('rho_of_q_rotation')
-      CALL print_clock('rho_of_q_2ind_FFTs')
-      CALL print_clock('rho_of_q_FFTs')
 
     END DO  ! ik
 
@@ -586,6 +581,7 @@ CONTAINS
     IF (ALLOCATED(rho_bec)) CALL mp_sum(rho_bec, inter_pool_comm)
 
     CALL stop_clock('rho_of_q')
+    CALL print_clock('rho_of_q')
 
   END SUBROUTINE rho_of_q
 
