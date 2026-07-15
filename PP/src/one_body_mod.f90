@@ -193,7 +193,7 @@ CONTAINS
     !! Zero occupation matrix, to evaluate the pure-core PAW D-matrix
     REAL(DP), ALLOCATABLE :: e_cmp_core(:,:,:)
     !! Energy breakdown (nat, H/XC, AE/PS) of the pure-core one-center term
-    REAL(DP) :: e_xc_ae, e_xc_ps
+    REAL(DP) :: e_core, e_xc_ae, e_xc_ps
     REAL(DP), ALLOCATABLE :: d_us(:,:,:,:)
     !! Integral of V_eff and Q_{nm}
     COMPLEX(DP) :: psi(npwx * npol, nbnd)
@@ -288,7 +288,9 @@ CONTAINS
       bec_zero   = 0.0_DP
       d_paw_core = 0.0_DP
       e_cmp_core = 0.0_DP
-      CALL PAW_potential(bec_zero, d_paw_core, e_cmp=e_cmp_core)
+      ! NB: e_cmp requires energy to be present too (PAW_potential reads the
+      ! local energy under the e_cmp guard), so pass both.
+      CALL PAW_potential(bec_zero, d_paw_core, e_core, e_cmp_core)
       d_paw = d_paw - d_paw_core
       !
       ! XC energy of the core charge, split into AE and PS one-center parts.
