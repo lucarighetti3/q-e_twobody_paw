@@ -116,8 +116,8 @@ END subroutine read_wannier
         IF (num_wann_file /= num_wann .AND. num_wann /= 0) &
               CALL errore ('read_wannier', 'Mismatch in num_wann from input vs from U Optimal matrix', 1)
         !
-        IF (num_ks_file /=  nbnd ) &
-             CALL errore ('read_wannier', 'Mismatch between num KS state from PW and Wann90', 1)
+        !IF (num_ks_file /=  nbnd ) &
+        !     CALL errore ('read_wannier', 'Mismatch between num KS state from PW and Wann90', 1)
         !
      ENDIF
      !

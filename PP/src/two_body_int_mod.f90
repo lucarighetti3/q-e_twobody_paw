@@ -570,6 +570,7 @@ CONTAINS
           END DO
         END DO
       END IF
+
     END DO  ! ik
 
     DEALLOCATE(evc_k_r)
@@ -580,6 +581,7 @@ CONTAINS
     IF (ALLOCATED(rho_bec)) CALL mp_sum(rho_bec, inter_pool_comm)
 
     CALL stop_clock('rho_of_q')
+    CALL print_clock('rho_of_q')
 
   END SUBROUTINE rho_of_q
 
