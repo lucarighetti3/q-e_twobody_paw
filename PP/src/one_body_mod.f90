@@ -185,6 +185,8 @@ CONTAINS
     !! Hartree + xc potential on the smooth grid
     REAL(DP), ALLOCATABLE :: v_xc_core_s(:,:)
     !! Frozen-core correction V_xc[rho_core] on the smooth grid (subtracted from V_Hxc)
+    REAL(DP), ALLOCATABLE :: v_eff_us(:,:)
+    !! Frozen-core-corrected dense potential fed to newq: v_H + v_xc - v_xc[rho_core]
     REAL(DP), ALLOCATABLE :: d_paw(:,:,:)
     !! D^1_{ij} - \tilde{D}^1_{ij} (Hxc part only)
     REAL(DP), ALLOCATABLE :: d_paw_core(:,:,:)
@@ -271,7 +273,16 @@ CONTAINS
     ! -----------------------------------------------------------------------
     ! Non-local US/PAW contributions
     ! -----------------------------------------------------------------------
-    IF (okvan) CALL newq(v%of_r, d_us, .TRUE.)
+    ! Frozen-core correction for the augmentation (Q) term: newq computes
+    ! d_us = int v_eff(r) Q_ij(r) dr on the dense grid. To retain the core-XC
+    ! baseline in H_0, feed it the corrected potential
+    !   v_eff = v_H + v_xc[rho + rho_core] - v_xc[rho_core]
+    ! (v_fake%of_r holds v_xc[rho_core] on the dense grid). This adds the
+    ! smooth Sum_L int v_xc[rho_core] Q_ij term of Eq. 26 of the PAW paper.
+    ALLOCATE(v_eff_us(dfftp%nnr, nspin))
+    v_eff_us(:,:) = v%of_r(:,:) - v_fake%of_r(:,:)
+    IF (okvan) CALL newq(v_eff_us, d_us, .TRUE.)
+    DEALLOCATE(v_eff_us)
     IF (okpaw) THEN
       CALL PAW_potential(rho%bec, d_paw)
       !
