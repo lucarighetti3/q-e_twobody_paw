@@ -148,10 +148,11 @@ CONTAINS
     USE fft_interfaces,   ONLY : fft_interpolate
     USE dfunct,           ONLY : newq
     USE klist,            ONLY : nkstot, ngk, igk_k, xk, nks
+    USE gvect,            ONLY : ngm
     USE paw_variables,    ONLY : okpaw
     USE paw_onecenter,    ONLY : PAW_potential
     USE uspp,             ONLY : okvan, nkb, ijtoh, ofsbeta
-    USE ions_base,        ONLY : nat, ityp
+    USE ions_base,        ONLY : nat, ityp, ntyp => nsp
     USE wvfct,            ONLY : nbnd, npwx, current_k
     USE scf,              ONLY : rho, rho_core, rhog_core, v, vrs, vltot, kedtau, &
                                   scf_type,create_scf_type,destroy_scf_type
@@ -167,7 +168,6 @@ CONTAINS
     USE mp,               ONLY : mp_sum
     USE mp_pools,         ONLY : inter_pool_comm
     USE mp_bands,         ONLY : intra_bgrp_comm
-    USE mp_images,        ONLY : intra_image_comm
     USE cell_base,        ONLY : omega
     USE ener,             ONLY : etxc, vtxc
     USE ldaU,             ONLY : eth
@@ -181,30 +181,27 @@ CONTAINS
     INTEGER, EXTERNAL :: global_kpoint_index
 
     REAL(DP) :: charge, ehartree, en_exc, vt_exc
+    REAL(DP) :: ehart_l, etxc_l, vtxc_l, eth_l, charge_l, efield_l
+    !! Throwaway energy outputs of the core-free v_of_rho call
     REAL(DP), ALLOCATABLE :: v_smooth(:,:)
-    !! Hartree + xc potential on the smooth grid
-    REAL(DP), ALLOCATABLE :: v_xc_core_s(:,:)
-    !! Frozen-core correction V_xc[rho_core] on the smooth grid (subtracted from V_Hxc)
-    REAL(DP), ALLOCATABLE :: v_eff_us(:,:)
-    !! Frozen-core-corrected dense potential fed to newq: v_H + v_xc - v_xc[rho_core]
+    !! Core-free Hxc potential v_H[rho] + v_xc[rho|core=0] on the smooth grid
+    REAL(DP), ALLOCATABLE :: zero_rc(:)
+    COMPLEX(DP), ALLOCATABLE :: zero_rgc(:)
+    !! Zero core charge (real / reciprocal space) for the core-free v_of_rho
+    REAL(DP), ALLOCATABLE :: save_atc(:,:), save_ae(:,:)
+    !! Saved AE/PS core charges, temporarily zeroed for the no-core PAW_potential
     REAL(DP), ALLOCATABLE :: d_paw(:,:,:)
-    !! D^1_{ij} - \tilde{D}^1_{ij} (Hxc part only)
-    REAL(DP), ALLOCATABLE :: d_paw_core(:,:,:)
-    !! One-center core-XC baseline: <phi|v_xc[n_c]|phi> - <phi~|v_xc[n~_c]|phi~>
-    REAL(DP), ALLOCATABLE :: bec_zero(:,:,:)
-    !! Zero occupation matrix, to evaluate the pure-core PAW D-matrix
-    REAL(DP), ALLOCATABLE :: e_cmp_core(:,:,:)
-    !! Energy breakdown (nat, H/XC, AE/PS) of the pure-core one-center term
-    REAL(DP) :: e_core, e_xc_ae, e_xc_ps
+    !! D^1_{ij} - \tilde{D}^1_{ij} (Hxc part, core-free -> frozen-core baseline kept in H_0)
     REAL(DP), ALLOCATABLE :: d_us(:,:,:,:)
     !! Integral of V_eff and Q_{nm}
+    INTEGER :: nt, mmax
     COMPLEX(DP) :: psi(npwx * npol, nbnd)
     COMPLEX(DP) :: v_hxc_psi(npwx * npol, nbnd)
     COMPLEX(DP) :: d_ks(nbnd, nbnd)
     !! Matrix elements in KS basis (pseudo + US/PAW contributions)
     COMPLEX(DP), ALLOCATABLE :: tmp_rot(:,:), tmp_res(:,:)
     COMPLEX(DP), ALLOCATABLE :: d_aux(:,:), d_tot(:,:)
-    TYPE(scf_type) :: rho_fake, v_fake 
+    TYPE(scf_type) :: v_fake
 
     ! -----------------------------------------------------------------------
     ! Allocate workspace
@@ -216,7 +213,6 @@ CONTAINS
     ALLOCATE(d_aux(nhm, nbnd))
     ALLOCATE(d_tot(nhm, nhm))
     ALLOCATE(v_smooth(dffts%nnr, nspin))
-    ALLOCATE(v_xc_core_s(dffts%nnr, nspin))
 
     d_us  = 0.0_DP
     d_paw = 0.0_DP
@@ -230,92 +226,58 @@ CONTAINS
         CALL errore('v_H_xc_wann', 'okpaw=.true. but okvan=.false.: missing US Q_ij contribution', 1)
 
     ! -----------------------------------------------------------------------
-    ! Interpolate V_Hxc to the smooth grid if necessary
+    ! Core-free Hxc potential (Eq. 27 of the PAW paper): V_Hxc is built from
+    !   v_H[rho] + v_xc[rho | rho_core = 0]
     ! -----------------------------------------------------------------------
-    IF (doublegrid) THEN
-      DO is = 1, nspin
-        CALL fft_interpolate(dfftp, v%of_r(:, is), dffts, v_smooth(:, is))
-      END DO
-    ELSE
-      v_smooth(:,:) = v%of_r(:,:)
-    END IF
-    
-    ! -----------------------------------------------------------------------
-    ! Frozen-core correction (smooth part): remove the pure-core XC baseline
-    ! V_xc[rho_core] from V_Hxc, so that it is retained inside H_0.
-    !   V_Hxc = V_H[rho] + V_xc[rho + rho_core] - V_xc[rho_core]
-    ! rho_core here is the smooth pseudized partial core (scf%rho_core).
-    ! -----------------------------------------------------------------------
-    CALL create_scf_type(rho_fake)
     CALL create_scf_type(v_fake)
+    ALLOCATE(zero_rc(dfftp%nnr), zero_rgc(ngm))
+    zero_rc = 0.0_DP ; zero_rgc = (0.0_DP, 0.0_DP) ; efield_l = 0.0_DP
 
-    rho_fake%of_r = 0.0_DP
-    rho_fake%of_g = (0.0_DP, 0.0_DP)
-    v_fake%of_r   = 0.0_DP
-    v_fake%of_g   = (0.0_DP, 0.0_DP)
+    CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
+                  efield_l, charge_l, v_fake)
+    DEALLOCATE(zero_rc, zero_rgc)
 
-    ! V_xc[rho_core] on the dense grid (zero valence density -> pure core XC)
-    CALL v_xc(rho_fake, rho_core, rhog_core, en_exc, vt_exc, v_fake%of_r)
-
-    WRITE(stdout, *) 'Core-only XC energy V_xc[rho_core] (smooth)', en_exc
-
-    ! Bring V_xc[rho_core] to the smooth grid and subtract it from V_Hxc
+    ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
-        CALL fft_interpolate(dfftp, v_fake%of_r(:, is), dffts, v_xc_core_s(:, is))
+        CALL fft_interpolate(dfftp, v_fake%of_r(:, is), dffts, v_smooth(:, is))
       END DO
     ELSE
-      v_xc_core_s(:,:) = v_fake%of_r(:,:)
+      v_smooth(:,:) = v_fake%of_r(:,:)
     END IF
-
-    v_smooth(:,:) = v_smooth(:,:) - v_xc_core_s(:,:)
 
     ! -----------------------------------------------------------------------
     ! Non-local US/PAW contributions
     ! -----------------------------------------------------------------------
-    ! Frozen-core correction for the augmentation (Q) term: newq computes
-    ! d_us = int v_eff(r) Q_ij(r) dr on the dense grid. To retain the core-XC
-    ! baseline in H_0, feed it the corrected potential
-    !   v_eff = v_H + v_xc[rho + rho_core] - v_xc[rho_core]
-    ! (v_fake%of_r holds v_xc[rho_core] on the dense grid). This adds the
-    ! smooth Sum_L int v_xc[rho_core] Q_ij term of Eq. 26 of the PAW paper.
-    ALLOCATE(v_eff_us(dfftp%nnr, nspin))
-    v_eff_us(:,:) = v%of_r(:,:) - v_fake%of_r(:,:)
-    IF (okvan) CALL newq(v_eff_us, d_us, .TRUE.)
-    DEALLOCATE(v_eff_us)
+    ! Augmentation (Q) term uses the same core-free potential on the dense grid.
+    IF (okvan) CALL newq(v_fake%of_r, d_us, .TRUE.)
     IF (okpaw) THEN
+      ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
+      ! Temporarily zero the AE/PS core charges, call PAW_potential, RESTORE them.
+      mmax = MAXVAL(upf(1:ntyp)%mesh)
+      ALLOCATE(save_atc(mmax, ntyp), save_ae(mmax, ntyp))
+      save_atc = 0.0_DP ; save_ae = 0.0_DP
+      DO nt = 1, ntyp
+        IF (ALLOCATED(upf(nt)%rho_atc)) THEN
+          save_atc(1:upf(nt)%mesh, nt) = upf(nt)%rho_atc(:)
+          upf(nt)%rho_atc(:) = 0.0_DP
+        END IF
+        IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) THEN
+          save_ae(1:upf(nt)%mesh, nt) = upf(nt)%paw%ae_rho_atc(:)
+          upf(nt)%paw%ae_rho_atc(:) = 0.0_DP
+        END IF
+      END DO
+
       CALL PAW_potential(rho%bec, d_paw)
-      !
-      ! Frozen-core correction (one-center part): subtract the pure-core XC
-      ! baseline, which is PAW_potential evaluated at zero occupations. At
-      ! becsum = 0 the valence density rho_lm = 0 (Hartree part vanishes) and
-      ! PAW_potential returns exactly
-      !   <phi_i|v_xc[n_c^AE]|phi_j> - <phi~_i|v_xc[n~_c^PS]|phi~_j>,
-      ! i.e. the AE (upf%paw%ae_rho_atc) minus PS (upf%rho_atc) core terms.
-      !
-      ALLOCATE(bec_zero(SIZE(rho%bec,1), SIZE(rho%bec,2), SIZE(rho%bec,3)))
-      ALLOCATE(d_paw_core(SIZE(d_paw,1), SIZE(d_paw,2), SIZE(d_paw,3)))
-      ALLOCATE(e_cmp_core(nat, 2, 2))
-      bec_zero   = 0.0_DP
-      d_paw_core = 0.0_DP
-      e_cmp_core = 0.0_DP
-      ! NB: e_cmp requires energy to be present too (PAW_potential reads the
-      ! local energy under the e_cmp guard), so pass both.
-      CALL PAW_potential(bec_zero, d_paw_core, e_core, e_cmp_core)
-      d_paw = d_paw - d_paw_core
-      !
-      ! XC energy of the core charge, split into AE and PS one-center parts.
-      ! e_cmp_core(ia, XC=2, AE=1/PS=2) carries the AE(+)/PS(-) sign already;
-      ! it is not reduced across atoms inside PAW_potential, so sum here.
-      !
-      e_xc_ae =  SUM(e_cmp_core(:, 2, 1))
-      e_xc_ps = -SUM(e_cmp_core(:, 2, 2))
-      CALL mp_sum(e_xc_ae, intra_image_comm)
-      CALL mp_sum(e_xc_ps, intra_image_comm)
-      WRITE(stdout, *) 'Core-charge XC energy (one-center): AE E_xc[n_c]', e_xc_ae, &
-                       ' PS E_xc[n~_c]', e_xc_ps
-      !
-      DEALLOCATE(bec_zero, d_paw_core, e_cmp_core)
+
+      ! Restore the core charges
+      DO nt = 1, ntyp
+        IF (ALLOCATED(upf(nt)%rho_atc)) &
+            upf(nt)%rho_atc(:) = save_atc(1:upf(nt)%mesh, nt)
+        IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) &
+            upf(nt)%paw%ae_rho_atc(:) = save_ae(1:upf(nt)%mesh, nt)
+      END DO
+      DEALLOCATE(save_atc, save_ae)
     END IF
 
 
@@ -381,8 +343,7 @@ CONTAINS
     ! -----------------------------------------------------------------------
     ! Clean up
     ! -----------------------------------------------------------------------
-    DEALLOCATE(d_us, d_paw, v_smooth, v_xc_core_s, tmp_rot, tmp_res, d_aux, d_tot)
-    CALL destroy_scf_type(rho_fake)
+    DEALLOCATE(d_us, d_paw, v_smooth, tmp_rot, tmp_res, d_aux, d_tot)
     CALL destroy_scf_type(v_fake)
 
   END SUBROUTINE v_H_xc_wann
