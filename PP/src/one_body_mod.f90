@@ -143,7 +143,8 @@ CONTAINS
     !! Computes the Hartree + exchange-correlation potential matrix elements
     !! in the Wannier basis, including US/PAW non-local contributions.
 
-    USE io_global,        ONLY : stdout
+    USE io_global,        ONLY : stdout, ionode
+    USE constants,        ONLY : rytoev
     USE fft_base,         ONLY : dffts, dfftp
     USE fft_interfaces,   ONLY : fft_interpolate
     USE dfunct,           ONLY : newq
@@ -177,7 +178,7 @@ CONTAINS
    
     IMPLICIT NONE
 
-    INTEGER  :: is, npw, ik, global_ik, ik_eff
+    INTEGER  :: is, npw, ik, ibnd, global_ik, ik_eff
     REAL(DP) :: weight_q, us_norm, paw_norm
     INTEGER, EXTERNAL :: global_kpoint_index
 
@@ -201,13 +202,27 @@ CONTAINS
     !! Discarded D from the full-core PAW_potential call (diagnostic only)
     REAL(DP), ALLOCATABLE :: e_cmp_full(:,:,:), e_cmp_nocore(:,:,:)
     !! Energy breakdown (nat, H/XC, AE/PS) with and without the frozen core
-    REAL(DP), ALLOCATABLE :: v_dummy(:,:)
-    REAL(DP) :: e_dum, etxc_full, vt_dummy
+    REAL(DP), ALLOCATABLE :: vxc_full(:,:), vxc_nocore(:,:)
+    !! Smooth XC potentials with and without the frozen core (dense grid)
+    REAL(DP), ALLOCATABLE :: delta_vxc(:,:), delta_vxc_s(:,:)
+    !! Delta v_xc = v_xc[rho+rho_core] - v_xc[rho] on dense / smooth grids
+    REAL(DP), ALLOCATABLE :: d_q_delta(:,:,:,:), d_us_zero(:,:,:,:)
+    !! Q contribution from delta_vxc and a zero US matrix for diagnostics
+    REAL(DP), ALLOCATABLE :: d_paw_zero(:,:,:)
+    !! Zero packed PAW matrix used to isolate the Q contribution
+    REAL(DP) :: e_dum, etxc_full, etxc_nocore, vt_dummy
     REAL(DP) :: exc_ae_full, exc_ps_full, exc_ae_nc, exc_ps_nc
     COMPLEX(DP) :: psi(npwx * npol, nbnd)
     COMPLEX(DP) :: v_hxc_psi(npwx * npol, nbnd)
     COMPLEX(DP) :: d_ks(nbnd, nbnd)
     !! Matrix elements in KS basis (pseudo + US/PAW contributions)
+    COMPLEX(DP) :: d_smooth_ks(nbnd, nbnd)
+    COMPLEX(DP) :: d_q_ks(nbnd, nbnd)
+    COMPLEX(DP) :: d_aeps_ks(nbnd, nbnd)
+    !! KS-basis diagnostic matrices for the frozen-core XC correction
+    COMPLEX(DP), ALLOCATABLE :: delta_smooth_diag(:,:), delta_q_diag(:,:)
+    COMPLEX(DP), ALLOCATABLE :: delta_aeps_diag(:,:)
+    !! Diagonal elements indexed by (KS band, global effective k point)
     COMPLEX(DP), ALLOCATABLE :: tmp_rot(:,:), tmp_res(:,:)
     COMPLEX(DP), ALLOCATABLE :: d_aux(:,:), d_tot(:,:)
     TYPE(scf_type) :: v_fake
@@ -217,14 +232,30 @@ CONTAINS
     ! -----------------------------------------------------------------------
     ALLOCATE(d_us(nhm, nhm, nat, nspin))
     ALLOCATE(d_paw(nhm * (nhm + 1) / 2, nat, nspin))
+    ALLOCATE(d_q_delta(nhm, nhm, nat, nspin))
+    ALLOCATE(d_us_zero(nhm, nhm, nat, nspin))
+    ALLOCATE(d_paw_zero(nhm * (nhm + 1) / 2, nat, nspin))
+    ALLOCATE(d_diag(nhm * (nhm + 1) / 2, nat, nspin))
     ALLOCATE(tmp_rot(nbnd_eff, num_wann))
     ALLOCATE(tmp_res(num_wann, num_wann))
     ALLOCATE(d_aux(nhm, nbnd))
     ALLOCATE(d_tot(nhm, nhm))
     ALLOCATE(v_smooth(dffts%nnr, nspin))
+    ALLOCATE(delta_vxc(dfftp%nnr, nspin))
+    ALLOCATE(delta_vxc_s(dffts%nnr, nspin))
+    ALLOCATE(delta_smooth_diag(nbnd, nkstot_eff))
+    ALLOCATE(delta_q_diag(nbnd, nkstot_eff))
+    ALLOCATE(delta_aeps_diag(nbnd, nkstot_eff))
 
-    d_us  = 0.0_DP
-    d_paw = 0.0_DP
+    d_us              = 0.0_DP
+    d_paw             = 0.0_DP
+    d_q_delta         = 0.0_DP
+    d_us_zero         = 0.0_DP
+    d_paw_zero        = 0.0_DP
+    d_diag            = 0.0_DP
+    delta_smooth_diag = (0.0_DP, 0.0_DP)
+    delta_q_diag      = (0.0_DP, 0.0_DP)
+    delta_aeps_diag   = (0.0_DP, 0.0_DP)
     weight_q = 1.0_DP / nkstot_eff
 
     IF (.NOT. ALLOCATED(v%of_r))   CALL errore('v_H_xc_wann', 'potential v not allocated', 1)
@@ -244,24 +275,31 @@ CONTAINS
 
     CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
                   efield_l, charge_l, v_fake)
+
+    ! --- Diagnostic: construct delta v_xc explicitly on the dense grid.
+    !     This is the part retained in the one-body Hamiltonian:
+    !       delta v_xc = v_xc[rho+rho_core] - v_xc[rho].
+    ALLOCATE(vxc_full(dfftp%nnr, nspin), vxc_nocore(dfftp%nnr, nspin))
+    vxc_full = 0.0_DP ; vxc_nocore = 0.0_DP
+    CALL v_xc(rho, rho_core, rhog_core, etxc_full, vt_dummy, vxc_full)
+    CALL v_xc(rho, zero_rc, zero_rgc, etxc_nocore, vt_dummy, vxc_nocore)
+    delta_vxc = vxc_full - vxc_nocore
+    DEALLOCATE(vxc_full, vxc_nocore)
     DEALLOCATE(zero_rc, zero_rgc)
 
-    ! --- Diagnostic: smooth-grid XC energies (Ry). etxc_l above is E_xc[rho]
-    !     (core = 0); recompute E_xc[rho+rho_core] to get the frozen-core term.
-    ALLOCATE(v_dummy(dfftp%nnr, nspin)) ; v_dummy = 0.0_DP
-    CALL v_xc(rho, rho_core, rhog_core, etxc_full, vt_dummy, v_dummy)
-    DEALLOCATE(v_dummy)
     WRITE(stdout, '(5X,A)') '--- XC energy diagnostics (Ry) ---'
     WRITE(stdout, '(5X,A,3ES18.9)') 'smooth: E_xc[n+n_c], E_xc[n], diff = ', &
-        etxc_full, etxc_l, etxc_full - etxc_l
+        etxc_full, etxc_nocore, etxc_full - etxc_nocore
 
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
         CALL fft_interpolate(dfftp, v_fake%of_r(:, is), dffts, v_smooth(:, is))
+        CALL fft_interpolate(dfftp, delta_vxc(:, is), dffts, delta_vxc_s(:, is))
       END DO
     ELSE
       v_smooth(:,:) = v_fake%of_r(:,:)
+      delta_vxc_s(:,:) = delta_vxc(:,:)
     END IF
 
     ! -----------------------------------------------------------------------
@@ -269,6 +307,8 @@ CONTAINS
     ! -----------------------------------------------------------------------
     ! Augmentation (Q) term uses the same core-free potential on the dense grid.
     IF (okvan) CALL newq(v_fake%of_r, d_us, .TRUE.)
+    ! Diagnostic Q contribution from the frozen-core XC correction.
+    IF (okvan) CALL newq(delta_vxc, d_q_delta, .TRUE.)
     IF (okpaw) THEN
       ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
       ! Temporarily zero the AE/PS core charges, call PAW_potential, RESTORE them.
@@ -276,7 +316,6 @@ CONTAINS
       !     NB: e_cmp requires 'energy' to be present too (PAW_potential reads
       !     the local energy under the e_cmp guard), so pass both.
       ALLOCATE(e_cmp_full(nat,2,2), e_cmp_nocore(nat,2,2))
-      ALLOCATE(d_diag(SIZE(d_paw,1), SIZE(d_paw,2), SIZE(d_paw,3)))
       e_cmp_full = 0.0_DP ; e_cmp_nocore = 0.0_DP
       CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_full)
 
@@ -322,7 +361,11 @@ CONTAINS
           exc_ps_full, exc_ps_nc, exc_ps_full - exc_ps_nc
       WRITE(stdout, '(5X,A,ES18.9)')  'one-center (AE-PS) frozen-core XC     = ', &
           (exc_ae_full - exc_ae_nc) - (exc_ps_full - exc_ps_nc)
-      DEALLOCATE(e_cmp_full, e_cmp_nocore, d_diag)
+      DEALLOCATE(e_cmp_full, e_cmp_nocore)
+
+      ! Full-core minus no-core: the Hartree pieces cancel, leaving the
+      ! combined one-center AE-PS contribution to delta v_xc.
+      d_diag = d_diag - d_paw
     END IF
 
 
@@ -342,6 +385,19 @@ CONTAINS
       ik_eff    = global_ik - (spin_component - 1) * nkstot_eff
 
       CALL get_buffer(psi, nwordwfc, iuwfc, ik)
+
+      ! ---------------------------------------------------------------
+      ! Diagnostic smooth contribution:
+      !   <psi_nk | v_xc[rho+rho_core] - v_xc[rho] | psi_nk>
+      ! ---------------------------------------------------------------
+      v_hxc_psi = (0.0D0, 0.0D0)
+      CALL vloc_psi_k_acc(npwx * npol, npw, nbnd, psi, &
+                          delta_vxc_s(:, current_spin), v_hxc_psi)
+      CALL ZGEMM('C', 'N', nbnd, nbnd, npw * npol,   &
+                  (1.0D0, 0.0D0), psi, npwx * npol,   &
+                  v_hxc_psi, npwx * npol,              &
+                  (0.0D0, 0.0D0), d_smooth_ks, nbnd)
+      CALL mp_sum(d_smooth_ks, intra_bgrp_comm)
         
       ! Local (pseudo) contribution: V_Hxc |psi>
       v_hxc_psi = (0.0D0, 0.0D0)
@@ -361,8 +417,29 @@ CONTAINS
       ! Add US / PAW non-local contributions
       IF (okvan .OR. okpaw) THEN
         CALL compute_becpsi(npw, igk_k(:, ik), xk(:, ik), psi, becphi)
+
+        ! Q-only contribution to delta v_xc.
+        d_q_ks = (0.0D0, 0.0D0)
+        IF (okvan) &
+          CALL add_paw(d_q_delta, d_paw_zero, becphi%k, d_q_ks, d_aux, d_tot)
+
+        ! Combined one-center AE-PS contribution. d_diag is the difference
+        ! between the full-core and no-core PAW_potential calls.
+        d_aeps_ks = (0.0D0, 0.0D0)
+        IF (okpaw) &
+          CALL add_paw(d_us_zero, d_diag, becphi%k, d_aeps_ks, d_aux, d_tot)
+
         CALL add_paw(d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
+      ELSE
+        d_q_ks    = (0.0D0, 0.0D0)
+        d_aeps_ks = (0.0D0, 0.0D0)
       END IF
+
+      DO ibnd = 1, nbnd
+        delta_smooth_diag(ibnd, ik_eff) = d_smooth_ks(ibnd, ibnd)
+        delta_q_diag(ibnd, ik_eff)      = d_q_ks(ibnd, ibnd)
+        delta_aeps_diag(ibnd, ik_eff)   = d_aeps_ks(ibnd, ibnd)
+      END DO
 
       ! WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2), d_ks(1, 2)
 
@@ -384,11 +461,36 @@ CONTAINS
     END DO
 
     CALL mp_sum(v_hxc, inter_pool_comm)
+    CALL mp_sum(delta_smooth_diag, inter_pool_comm)
+    CALL mp_sum(delta_q_diag,      inter_pool_comm)
+    CALL mp_sum(delta_aeps_diag,   inter_pool_comm)
+
+    IF (ionode) THEN
+      WRITE(stdout, '(/,5X,A)') '--- Delta v_xc diagonal matrix elements in the KS basis ---'
+      WRITE(stdout, '(5X,A)') &
+          '# ik_eff  band       smooth (Ry)          Q (Ry)           AE-PS (Ry)' // &
+          '          total (Ry)          total (eV)'
+      DO ik_eff = 1, nkstot_eff
+        DO ibnd = 1, nbnd
+          WRITE(stdout, '(5X,2I8,5ES20.10)') ik_eff, ibnd, &
+              REAL(delta_smooth_diag(ibnd,ik_eff), DP), &
+              REAL(delta_q_diag(ibnd,ik_eff), DP), &
+              REAL(delta_aeps_diag(ibnd,ik_eff), DP), &
+              REAL(delta_smooth_diag(ibnd,ik_eff) + delta_q_diag(ibnd,ik_eff) + &
+                   delta_aeps_diag(ibnd,ik_eff), DP), &
+              REAL(delta_smooth_diag(ibnd,ik_eff) + delta_q_diag(ibnd,ik_eff) + &
+                   delta_aeps_diag(ibnd,ik_eff), DP) * rytoev
+        END DO
+      END DO
+    END IF
 
     ! -----------------------------------------------------------------------
     ! Clean up
     ! -----------------------------------------------------------------------
-    DEALLOCATE(d_us, d_paw, v_smooth, tmp_rot, tmp_res, d_aux, d_tot)
+    DEALLOCATE(d_us, d_paw, d_q_delta, d_us_zero, d_paw_zero, d_diag)
+    DEALLOCATE(v_smooth, delta_vxc, delta_vxc_s)
+    DEALLOCATE(delta_smooth_diag, delta_q_diag, delta_aeps_diag)
+    DEALLOCATE(tmp_rot, tmp_res, d_aux, d_tot)
     CALL destroy_scf_type(v_fake)
 
   END SUBROUTINE v_H_xc_wann
