@@ -168,6 +168,7 @@ CONTAINS
     USE mp,               ONLY : mp_sum
     USE mp_pools,         ONLY : inter_pool_comm
     USE mp_bands,         ONLY : intra_bgrp_comm
+    USE mp_images,        ONLY : intra_image_comm
     USE cell_base,        ONLY : omega
     USE ener,             ONLY : etxc, vtxc
     USE ldaU,             ONLY : eth
@@ -195,6 +196,14 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: d_us(:,:,:,:)
     !! Integral of V_eff and Q_{nm}
     INTEGER :: nt, mmax
+    ! --- diagnostics only ---
+    REAL(DP), ALLOCATABLE :: d_diag(:,:,:)
+    !! Discarded D from the full-core PAW_potential call (diagnostic only)
+    REAL(DP), ALLOCATABLE :: e_cmp_full(:,:,:), e_cmp_nocore(:,:,:)
+    !! Energy breakdown (nat, H/XC, AE/PS) with and without the frozen core
+    REAL(DP), ALLOCATABLE :: v_dummy(:,:)
+    REAL(DP) :: e_dum, etxc_full, vt_dummy
+    REAL(DP) :: exc_ae_full, exc_ps_full, exc_ae_nc, exc_ps_nc
     COMPLEX(DP) :: psi(npwx * npol, nbnd)
     COMPLEX(DP) :: v_hxc_psi(npwx * npol, nbnd)
     COMPLEX(DP) :: d_ks(nbnd, nbnd)
@@ -237,6 +246,15 @@ CONTAINS
                   efield_l, charge_l, v_fake)
     DEALLOCATE(zero_rc, zero_rgc)
 
+    ! --- Diagnostic: smooth-grid XC energies (Ry). etxc_l above is E_xc[rho]
+    !     (core = 0); recompute E_xc[rho+rho_core] to get the frozen-core term.
+    ALLOCATE(v_dummy(dfftp%nnr, nspin)) ; v_dummy = 0.0_DP
+    CALL v_xc(rho, rho_core, rhog_core, etxc_full, vt_dummy, v_dummy)
+    DEALLOCATE(v_dummy)
+    WRITE(stdout, '(5X,A)') '--- XC energy diagnostics (Ry) ---'
+    WRITE(stdout, '(5X,A,3ES18.9)') 'smooth: E_xc[n+n_c], E_xc[n], diff = ', &
+        etxc_full, etxc_l, etxc_full - etxc_l
+
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
@@ -254,6 +272,14 @@ CONTAINS
     IF (okpaw) THEN
       ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
       ! Temporarily zero the AE/PS core charges, call PAW_potential, RESTORE them.
+      ! --- Diagnostic: full-core one-center D, kept only for its XC energies.
+      !     NB: e_cmp requires 'energy' to be present too (PAW_potential reads
+      !     the local energy under the e_cmp guard), so pass both.
+      ALLOCATE(e_cmp_full(nat,2,2), e_cmp_nocore(nat,2,2))
+      ALLOCATE(d_diag(SIZE(d_paw,1), SIZE(d_paw,2), SIZE(d_paw,3)))
+      e_cmp_full = 0.0_DP ; e_cmp_nocore = 0.0_DP
+      CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_full)
+
       mmax = MAXVAL(upf(1:ntyp)%mesh)
       ALLOCATE(save_atc(mmax, ntyp), save_ae(mmax, ntyp))
       save_atc = 0.0_DP ; save_ae = 0.0_DP
@@ -268,7 +294,7 @@ CONTAINS
         END IF
       END DO
 
-      CALL PAW_potential(rho%bec, d_paw)
+      CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_nocore)
 
       ! Restore the core charges
       DO nt = 1, ntyp
@@ -278,6 +304,25 @@ CONTAINS
             upf(nt)%paw%ae_rho_atc(:) = save_ae(1:upf(nt)%mesh, nt)
       END DO
       DEALLOCATE(save_atc, save_ae)
+
+      ! --- Diagnostic: one-center XC energies (Ry), AE and PS separately.
+      !     e_cmp(ia, XC=2, AE=1/PS=2) already carries the AE(+)/PS(-) sign, and
+      !     is NOT reduced over atoms inside PAW_potential, so sum here.
+      exc_ae_full =   SUM(e_cmp_full(:,2,1))
+      exc_ps_full = - SUM(e_cmp_full(:,2,2))
+      exc_ae_nc   =   SUM(e_cmp_nocore(:,2,1))
+      exc_ps_nc   = - SUM(e_cmp_nocore(:,2,2))
+      CALL mp_sum(exc_ae_full, intra_image_comm)
+      CALL mp_sum(exc_ps_full, intra_image_comm)
+      CALL mp_sum(exc_ae_nc,   intra_image_comm)
+      CALL mp_sum(exc_ps_nc,   intra_image_comm)
+      WRITE(stdout, '(5X,A,3ES18.9)') 'AE    : E_xc[n1+n_c], E_xc[n1], diff = ', &
+          exc_ae_full, exc_ae_nc, exc_ae_full - exc_ae_nc
+      WRITE(stdout, '(5X,A,3ES18.9)') 'PS    : E_xc[n1~+n_c~], E_xc[n1~], diff = ', &
+          exc_ps_full, exc_ps_nc, exc_ps_full - exc_ps_nc
+      WRITE(stdout, '(5X,A,ES18.9)')  'one-center (AE-PS) frozen-core XC     = ', &
+          (exc_ae_full - exc_ae_nc) - (exc_ps_full - exc_ps_nc)
+      DEALLOCATE(e_cmp_full, e_cmp_nocore, d_diag)
     END IF
 
 
