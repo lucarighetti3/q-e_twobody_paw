@@ -188,8 +188,9 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: v_smooth(:,:)
     !! Core-free Hxc potential v_H[rho] + v_xc[rho|core=0] on the smooth grid
     REAL(DP), ALLOCATABLE :: zero_rc(:)
+    !! Zero core charge (real)
     COMPLEX(DP), ALLOCATABLE :: zero_rgc(:)
-    !! Zero core charge (real / reciprocal space) for the core-free v_of_rho
+    !! Zero core charge (reciprocal space) for the core-free v_of_rho
     REAL(DP), ALLOCATABLE :: save_atc(:,:), save_ae(:,:)
     !! Saved AE/PS core charges, temporarily zeroed for the no-core PAW_potential
     REAL(DP), ALLOCATABLE :: d_paw(:,:,:)
@@ -197,9 +198,10 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: d_us(:,:,:,:)
     !! Integral of V_eff and Q_{nm}
     INTEGER :: nt, mmax
-    ! --- diagnostics only ---
+    
+    ! --- Only for DEBUG ---
     REAL(DP), ALLOCATABLE :: d_diag(:,:,:)
-    !! Discarded D from the full-core PAW_potential call (diagnostic only)
+    !! Discarded D from the full-core PAW_potential (diagnostic only)
     REAL(DP), ALLOCATABLE :: e_cmp_full(:,:,:), e_cmp_nocore(:,:,:)
     !! Energy breakdown (nat, H/XC, AE/PS) with and without the frozen core
     REAL(DP), ALLOCATABLE :: vxc_full(:,:), vxc_nocore(:,:)
@@ -225,7 +227,7 @@ CONTAINS
     !! Diagonal elements indexed by (KS band, global effective k point)
     COMPLEX(DP), ALLOCATABLE :: tmp_rot(:,:), tmp_res(:,:)
     COMPLEX(DP), ALLOCATABLE :: d_aux(:,:), d_tot(:,:)
-    TYPE(scf_type) :: v_fake
+    TYPE(scf_type) :: v_Hxc_val
 
     ! -----------------------------------------------------------------------
     ! Allocate workspace
@@ -265,20 +267,17 @@ CONTAINS
     IF (okpaw .AND. .NOT. okvan) &
         CALL errore('v_H_xc_wann', 'okpaw=.true. but okvan=.false.: missing US Q_ij contribution', 1)
 
-    ! -----------------------------------------------------------------------
-    ! Core-free Hxc potential (Eq. 27 of the PAW paper): V_Hxc is built from
-    !   v_H[rho] + v_xc[rho | rho_core = 0]
-    ! -----------------------------------------------------------------------
-    CALL create_scf_type(v_fake)
+    
+    ! Core-free Hxc potential: v_H[rho] + v_xc[rho | rho_core = 0]
+    CALL create_scf_type(v_Hxc_val)
     ALLOCATE(zero_rc(dfftp%nnr), zero_rgc(ngm))
     zero_rc = 0.0_DP ; zero_rgc = (0.0_DP, 0.0_DP) ; efield_l = 0.0_DP
 
     CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
-                  efield_l, charge_l, v_fake)
+                  efield_l, charge_l, v_Hxc_val)
 
-    ! --- Diagnostic: construct delta v_xc explicitly on the dense grid.
-    !     This is the part retained in the one-body Hamiltonian:
-    !       delta v_xc = v_xc[rho+rho_core] - v_xc[rho].
+    ! TO DEBUG ONLY : frozen core approx error in v_xc
+    !!  delta v_xc = v_xc[rho+rho_core] - v_xc[rho].
     ALLOCATE(vxc_full(dfftp%nnr, nspin), vxc_nocore(dfftp%nnr, nspin))
     vxc_full = 0.0_DP ; vxc_nocore = 0.0_DP
     CALL v_xc(rho, rho_core, rhog_core, etxc_full, vt_dummy, vxc_full)
@@ -294,46 +293,45 @@ CONTAINS
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
-        CALL fft_interpolate(dfftp, v_fake%of_r(:, is), dffts, v_smooth(:, is))
+        CALL fft_interpolate(dfftp, v_Hxc_val%of_r(:, is), dffts, v_smooth(:, is))
+        ! DEBUG: delta v_xc on the smooth grid
         CALL fft_interpolate(dfftp, delta_vxc(:, is), dffts, delta_vxc_s(:, is))
       END DO
     ELSE
-      v_smooth(:,:) = v_fake%of_r(:,:)
+      v_smooth(:,:) = v_Hxc_val%of_r(:,:)
       delta_vxc_s(:,:) = delta_vxc(:,:)
     END IF
 
-    ! -----------------------------------------------------------------------
-    ! Non-local US/PAW contributions
-    ! -----------------------------------------------------------------------
-    ! Augmentation (Q) term uses the same core-free potential on the dense grid.
-    IF (okvan) CALL newq(v_fake%of_r, d_us, .TRUE.)
-    ! Diagnostic Q contribution from the frozen-core XC correction.
+    ! US/PAW contributions
+    ! Augmentation (Q) term uses the same core-free potential 
+    IF (okvan) CALL newq(v_Hxc_val%of_r, d_us, .TRUE.)
+    ! DEBUG: Q contribution from the frozen-core XC correction.
     IF (okvan) CALL newq(delta_vxc, d_q_delta, .TRUE.)
     IF (okpaw) THEN
       ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
-      ! Temporarily zero the AE/PS core charges, call PAW_potential, RESTORE them.
-      ! --- Diagnostic: full-core one-center D, kept only for its XC energies.
-      !     NB: e_cmp requires 'energy' to be present too (PAW_potential reads
-      !     the local energy under the e_cmp guard), so pass both.
+      
+      ! -- DEBUG: full-core one-center D, kept only for its XC energies.
+      !     NB: e_cmp requires 'energy' to be present too 
       ALLOCATE(e_cmp_full(nat,2,2), e_cmp_nocore(nat,2,2))
       e_cmp_full = 0.0_DP ; e_cmp_nocore = 0.0_DP
-      CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_full)
+      CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_full, core=.TRUE.)
 
-      mmax = MAXVAL(upf(1:ntyp)%mesh)
-      ALLOCATE(save_atc(mmax, ntyp), save_ae(mmax, ntyp))
-      save_atc = 0.0_DP ; save_ae = 0.0_DP
-      DO nt = 1, ntyp
-        IF (ALLOCATED(upf(nt)%rho_atc)) THEN
-          save_atc(1:upf(nt)%mesh, nt) = upf(nt)%rho_atc(:)
-          upf(nt)%rho_atc(:) = 0.0_DP
-        END IF
-        IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) THEN
-          save_ae(1:upf(nt)%mesh, nt) = upf(nt)%paw%ae_rho_atc(:)
-          upf(nt)%paw%ae_rho_atc(:) = 0.0_DP
-        END IF
-      END DO
-
-      CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_nocore)
+      ! Temporarily zero the AE/PS core charges, in order to not modify the PAW_potential 
+      ! mmax = MAXVAL(upf(1:ntyp)%mesh)
+      ! ALLOCATE(save_atc(mmax, ntyp), save_ae(mmax, ntyp))
+      ! save_atc = 0.0_DP ; save_ae = 0.0_DP
+      ! DO nt = 1, ntyp
+      !   IF (ALLOCATED(upf(nt)%rho_atc)) THEN
+      !     save_atc(1:upf(nt)%mesh, nt) = upf(nt)%rho_atc(:)
+      !     upf(nt)%rho_atc(:) = 0.0_DP
+      !   END IF
+      !   IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) THEN
+      !     save_ae(1:upf(nt)%mesh, nt) = upf(nt)%paw%ae_rho_atc(:)
+      !     upf(nt)%paw%ae_rho_atc(:) = 0.0_DP
+      !   END IF
+      ! END DO
+      ! ! CALL PAW with zero core
+      CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_nocore, core=.FALSE.)
 
       ! Restore the core charges
       DO nt = 1, ntyp
@@ -344,7 +342,7 @@ CONTAINS
       END DO
       DEALLOCATE(save_atc, save_ae)
 
-      ! --- Diagnostic: one-center XC energies (Ry), AE and PS separately.
+      ! --- DEBUG: one-center XC energies (Ry), AE and PS separately.
       !     e_cmp(ia, XC=2, AE=1/PS=2) already carries the AE(+)/PS(-) sign, and
       !     is NOT reduced over atoms inside PAW_potential, so sum here.
       exc_ae_full =   SUM(e_cmp_full(:,2,1))
@@ -491,7 +489,7 @@ CONTAINS
     DEALLOCATE(v_smooth, delta_vxc, delta_vxc_s)
     DEALLOCATE(delta_smooth_diag, delta_q_diag, delta_aeps_diag)
     DEALLOCATE(tmp_rot, tmp_res, d_aux, d_tot)
-    CALL destroy_scf_type(v_fake)
+    CALL destroy_scf_type(v_Hxc_val)
 
   END SUBROUTINE v_H_xc_wann
 

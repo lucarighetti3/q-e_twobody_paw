@@ -58,7 +58,7 @@ MODULE paw_onecenter
  CONTAINS
   !
   !---------------------------------------------------------------------------------
-  SUBROUTINE PAW_potential( becsum, d, energy, e_cmp )
+  SUBROUTINE PAW_potential( becsum, d, energy, e_cmp, core )
     !------------------------------------------------------------------------------
     !! Computes V_h and V_xc using the "density" becsum provided and then 
     !! update the descreening coefficients:
@@ -82,12 +82,18 @@ MODULE paw_onecenter
     !! if present compute E[rho]
     REAL(DP), INTENT(OUT), OPTIONAL :: e_cmp(nat,2,2)
     !! components of the energy
+    LOGICAL, INTENT(IN), OPTIONAL :: core
+    !! if .FALSE. the core charge is left out of the one-center XC
+    !! (frozen-core NLCC switched off); defaults to .TRUE.
     !
     ! ... local variables
     !
+    LOGICAL :: core_             ! local value of the optional 'core' flag
     INTEGER, PARAMETER :: AE = 1, PS = 2,&   ! All-Electron and Pseudo
                           H  = 1, XC = 2     ! Hartree and XC
-    REAL(DP), POINTER :: rho_core(:)         ! pointer to AE/PS core charge density 
+    REAL(DP), POINTER :: rho_core(:)         ! pointer to AE/PS core charge density
+    REAL(DP), ALLOCATABLE :: rho_core_zero(:)! zeroed core charge density, passed to
+                                             ! PAW_xc_potential in place of rho_core
     TYPE(paw_info) :: i              ! minimal info on atoms
     INTEGER :: i_what                ! counter on AE and PS
     INTEGER :: is                    ! spin index
@@ -109,6 +115,8 @@ MODULE paw_onecenter
     CALL start_clock( 'PAW_pot' )
     !
     ! Some initialization
+    core_ = .TRUE.
+    IF (PRESENT(core)) core_ = core
     becfake(:,:,:) = 0._DP
     d(:,:,:) = 0._DP
     energy_tot = 0._DP
@@ -152,6 +160,9 @@ MODULE paw_onecenter
           ALLOCATE( v_lm(i%m,l2,nspin)      )
           ALLOCATE( savedv_lm(i%m,l2,nspin) )
           ALLOCATE( rho_lm(i%m,l2,nspin)    )
+          ! NLCC switched off in the one-center XC: pass a zero core density
+          ALLOCATE( rho_core_zero(i%m) )
+          rho_core_zero(:) = 0._DP
           !
           !
           whattodo: DO i_what = AE, PS
@@ -196,7 +207,11 @@ MODULE paw_onecenter
              ENDDO
              !
              ! Then the XC one:
-             CALL PAW_xc_potential( i, rho_lm, rho_core, v_lm, energy )
+             IF (core_) THEN
+                CALL PAW_xc_potential( i, rho_lm, rho_core, v_lm, energy )
+             ELSE
+                CALL PAW_xc_potential( i, rho_lm, rho_core_zero, v_lm, energy )
+             ENDIF
              !IF (PRESENT(energy)) write(*,*) 'X',i%a,i_what,sgn*energy
              IF (PRESENT(energy) .AND. mykey == 0 ) energy_tot = energy_tot + sgn*energy
              IF (PRESENT(e_cmp)  .AND. mykey == 0 ) e_cmp(ia, XC, i_what) = sgn*energy
@@ -251,6 +266,7 @@ MODULE paw_onecenter
           DEALLOCATE( rho_lm    )
           DEALLOCATE( savedv_lm )
           DEALLOCATE( v_lm      )
+          DEALLOCATE( rho_core_zero )
           !
        ENDIF ifpaw
     ENDDO atoms
