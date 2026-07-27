@@ -178,7 +178,7 @@ CONTAINS
    
     IMPLICIT NONE
 
-    INTEGER  :: is, npw, ik, ibnd, global_ik, ik_eff
+    INTEGER  :: is, npw, ik, ibnd, iw, global_ik, ik_eff
     REAL(DP) :: weight_q, us_norm, paw_norm
     INTEGER, EXTERNAL :: global_kpoint_index
 
@@ -222,9 +222,9 @@ CONTAINS
     COMPLEX(DP) :: d_q_ks(nbnd, nbnd)
     COMPLEX(DP) :: d_aeps_ks(nbnd, nbnd)
     !! KS-basis diagnostic matrices for the frozen-core XC correction
-    COMPLEX(DP), ALLOCATABLE :: delta_smooth_diag(:,:), delta_q_diag(:,:)
-    COMPLEX(DP), ALLOCATABLE :: delta_aeps_diag(:,:)
-    !! Diagonal elements indexed by (KS band, global effective k point)
+    COMPLEX(DP), ALLOCATABLE :: delta_smooth_w(:,:), delta_q_w(:,:)
+    COMPLEX(DP), ALLOCATABLE :: delta_aeps_w(:,:)
+    !! Delta v_xc contributions rotated to the Wannier basis (k-averaged)
     COMPLEX(DP), ALLOCATABLE :: tmp_rot(:,:), tmp_res(:,:)
     COMPLEX(DP), ALLOCATABLE :: d_aux(:,:), d_tot(:,:)
     TYPE(scf_type) :: v_Hxc_val
@@ -245,9 +245,9 @@ CONTAINS
     ALLOCATE(v_smooth(dffts%nnr, nspin))
     ALLOCATE(delta_vxc(dfftp%nnr, nspin))
     ALLOCATE(delta_vxc_s(dffts%nnr, nspin))
-    ALLOCATE(delta_smooth_diag(nbnd, nkstot_eff))
-    ALLOCATE(delta_q_diag(nbnd, nkstot_eff))
-    ALLOCATE(delta_aeps_diag(nbnd, nkstot_eff))
+    ALLOCATE(delta_smooth_w(num_wann, num_wann))
+    ALLOCATE(delta_q_w(num_wann, num_wann))
+    ALLOCATE(delta_aeps_w(num_wann, num_wann))
 
     d_us              = 0.0_DP
     d_paw             = 0.0_DP
@@ -255,9 +255,9 @@ CONTAINS
     d_us_zero         = 0.0_DP
     d_paw_zero        = 0.0_DP
     d_diag            = 0.0_DP
-    delta_smooth_diag = (0.0_DP, 0.0_DP)
-    delta_q_diag      = (0.0_DP, 0.0_DP)
-    delta_aeps_diag   = (0.0_DP, 0.0_DP)
+    delta_smooth_w = (0.0_DP, 0.0_DP)
+    delta_q_w      = (0.0_DP, 0.0_DP)
+    delta_aeps_w   = (0.0_DP, 0.0_DP)
     weight_q = 1.0_DP / nkstot_eff
 
     IF (.NOT. ALLOCATED(v%of_r))   CALL errore('v_H_xc_wann', 'potential v not allocated', 1)
@@ -289,6 +289,8 @@ CONTAINS
     WRITE(stdout, '(5X,A)') '--- XC energy diagnostics (Ry) ---'
     WRITE(stdout, '(5X,A,3ES18.9)') 'smooth: E_xc[n+n_c], E_xc[n], diff = ', &
         etxc_full, etxc_nocore, etxc_full - etxc_nocore
+    !END DEBUG
+
 
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
@@ -307,6 +309,7 @@ CONTAINS
     IF (okvan) CALL newq(v_Hxc_val%of_r, d_us, .TRUE.)
     ! DEBUG: Q contribution from the frozen-core XC correction.
     IF (okvan) CALL newq(delta_vxc, d_q_delta, .TRUE.)
+    
     IF (okpaw) THEN
       ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
       
@@ -333,18 +336,19 @@ CONTAINS
       ! ! CALL PAW with zero core
       CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_nocore, core=.FALSE.)
 
-      ! Restore the core charges
-      DO nt = 1, ntyp
-        IF (ALLOCATED(upf(nt)%rho_atc)) &
-            upf(nt)%rho_atc(:) = save_atc(1:upf(nt)%mesh, nt)
-        IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) &
-            upf(nt)%paw%ae_rho_atc(:) = save_ae(1:upf(nt)%mesh, nt)
-      END DO
-      DEALLOCATE(save_atc, save_ae)
+      ! Restore the core charges (not needed: the core is now switched off
+      ! inside PAW_potential via the 'core' argument, upf is left untouched)
+      ! DO nt = 1, ntyp
+      !   IF (ALLOCATED(upf(nt)%rho_atc)) &
+      !       upf(nt)%rho_atc(:) = save_atc(1:upf(nt)%mesh, nt)
+      !   IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) &
+      !       upf(nt)%paw%ae_rho_atc(:) = save_ae(1:upf(nt)%mesh, nt)
+      ! END DO
+      ! DEALLOCATE(save_atc, save_ae)
 
       ! --- DEBUG: one-center XC energies (Ry), AE and PS separately.
-      !     e_cmp(ia, XC=2, AE=1/PS=2) already carries the AE(+)/PS(-) sign, and
-      !     is NOT reduced over atoms inside PAW_potential, so sum here.
+      !     e_cmp(ia, XC=2, AE=1/PS=2) already carries the AE(+)/PS(-) sign
+      !     here we sum over atoms ia
       exc_ae_full =   SUM(e_cmp_full(:,2,1))
       exc_ps_full = - SUM(e_cmp_full(:,2,2))
       exc_ae_nc   =   SUM(e_cmp_nocore(:,2,1))
@@ -361,15 +365,11 @@ CONTAINS
           (exc_ae_full - exc_ae_nc) - (exc_ps_full - exc_ps_nc)
       DEALLOCATE(e_cmp_full, e_cmp_nocore)
 
-      ! Full-core minus no-core: the Hartree pieces cancel, leaving the
-      ! combined one-center AE-PS contribution to delta v_xc.
+      ! paw terms: v_Hxc [n_v + n_c] - v_Hxc[n_v]. the Hartree pieces cancel
       d_diag = d_diag - d_paw
     END IF
 
-
-    ! -----------------------------------------------------------------------
     ! Loop over k-points: build V_Hxc matrix and rotate to Wannier basis
-    ! -----------------------------------------------------------------------
     v_hxc_psi = (0.0D0, 0.0D0)
 
     DO ik = 1, nks
@@ -384,10 +384,8 @@ CONTAINS
 
       CALL get_buffer(psi, nwordwfc, iuwfc, ik)
 
-      ! ---------------------------------------------------------------
-      ! Diagnostic smooth contribution:
+      ! DEBUG smooth contribution:
       !   <psi_nk | v_xc[rho+rho_core] - v_xc[rho] | psi_nk>
-      ! ---------------------------------------------------------------
       v_hxc_psi = (0.0D0, 0.0D0)
       CALL vloc_psi_k_acc(npwx * npol, npw, nbnd, psi, &
                           delta_vxc_s(:, current_spin), v_hxc_psi)
@@ -396,8 +394,9 @@ CONTAINS
                   v_hxc_psi, npwx * npol,              &
                   (0.0D0, 0.0D0), d_smooth_ks, nbnd)
       CALL mp_sum(d_smooth_ks, intra_bgrp_comm)
+      !END DEBUG
         
-      ! Local (pseudo) contribution: V_Hxc |psi>
+      ! Local (pseudo) contribution: V_Hxc [n_v] |psi>
       v_hxc_psi = (0.0D0, 0.0D0)
       CALL vloc_psi_k_acc(npwx * npol, npw, nbnd, psi, v_smooth(:, current_spin), v_hxc_psi)
 
@@ -408,38 +407,35 @@ CONTAINS
                   (0.0D0, 0.0D0), d_ks, nbnd)
 
       CALL mp_sum(d_ks, intra_bgrp_comm)
-
-      ! WRITE(stdout, *) 'Computed local V_Hxc matrix elements in KS basis for k-point', &
-      !    ik_eff, d_ks(1, 1), d_ks(2, 2)
-
+      
+      d_q_ks    = (0.0D0, 0.0D0)
+      d_aeps_ks = (0.0D0, 0.0D0)
       ! Add US / PAW non-local contributions
       IF (okvan .OR. okpaw) THEN
         CALL compute_becpsi(npw, igk_k(:, ik), xk(:, ik), psi, becphi)
 
-        ! Q-only contribution to delta v_xc.
-        d_q_ks = (0.0D0, 0.0D0)
-        IF (okvan) &
-          CALL add_paw(d_q_delta, d_paw_zero, becphi%k, d_q_ks, d_aux, d_tot)
-
-        ! Combined one-center AE-PS contribution. d_diag is the difference
-        ! between the full-core and no-core PAW_potential calls.
-        d_aeps_ks = (0.0D0, 0.0D0)
+        ! DEBUG: 
+        ! \int Q v_eff contribution to delta v_xc, d_paw = 0 
+        CALL add_paw(d_q_delta, d_paw_zero, becphi%k, d_q_ks, d_aux, d_tot)
+        ! PAW one-center AE-PS contribution, d_us = 0 
         IF (okpaw) &
           CALL add_paw(d_us_zero, d_diag, becphi%k, d_aeps_ks, d_aux, d_tot)
+        !END DEBUG
 
         CALL add_paw(d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
-      ELSE
-        d_q_ks    = (0.0D0, 0.0D0)
-        d_aeps_ks = (0.0D0, 0.0D0)
       END IF
 
-      DO ibnd = 1, nbnd
-        delta_smooth_diag(ibnd, ik_eff) = d_smooth_ks(ibnd, ibnd)
-        delta_q_diag(ibnd, ik_eff)      = d_q_ks(ibnd, ibnd)
-        delta_aeps_diag(ibnd, ik_eff)   = d_aeps_ks(ibnd, ibnd)
-      END DO
+      ! DEBUG: rotate each Delta v_xc piece to the Wannier basis and accumulate
+      ! over k-points, exactly as done below for the full V_Hxc (d_ks).
+      CALL rotate_to_wann(d_smooth_ks, u_total(:,:, ik_eff), tmp_rot, tmp_res)
+      delta_smooth_w = delta_smooth_w + weight_q * tmp_res
 
-      ! WRITE(stdout, *) 'Computed local V_Hxc in KS basis + PAW', d_ks(1, 1), d_ks(2, 2), d_ks(1, 2)
+      CALL rotate_to_wann(d_q_ks, u_total(:,:, ik_eff), tmp_rot, tmp_res)
+      delta_q_w = delta_q_w + weight_q * tmp_res
+
+      CALL rotate_to_wann(d_aeps_ks, u_total(:,:, ik_eff), tmp_rot, tmp_res)
+      delta_aeps_w = delta_aeps_w + weight_q * tmp_res
+      !END DEBUG
 
       ! Rotate to Wannier basis: V_wann = U^dag * V_ks * U
       CALL ZGEMM('N', 'N', nbnd_eff, num_wann, nbnd_eff, (1.0D0, 0.0D0), &
@@ -452,33 +448,27 @@ CONTAINS
                   tmp_rot, nbnd_eff,                                        &
                   (0.0D0, 0.0D0), tmp_res, num_wann)
 
-      ! WRITE(stdout, *) 'Computed local V_Hxc WF basis for k-point', &
-      !     ik_eff, tmp_res(1, 1), tmp_res(2, 2), tmp_res(1, 2)
-
       v_hxc = v_hxc + weight_q * tmp_res
     END DO
 
     CALL mp_sum(v_hxc, inter_pool_comm)
-    CALL mp_sum(delta_smooth_diag, inter_pool_comm)
-    CALL mp_sum(delta_q_diag,      inter_pool_comm)
-    CALL mp_sum(delta_aeps_diag,   inter_pool_comm)
+    CALL mp_sum(delta_smooth_w, inter_pool_comm)
+    CALL mp_sum(delta_q_w,      inter_pool_comm)
+    CALL mp_sum(delta_aeps_w,   inter_pool_comm)
 
     IF (ionode) THEN
-      WRITE(stdout, '(/,5X,A)') '--- Delta v_xc diagonal matrix elements in the KS basis ---'
+      WRITE(stdout, '(/,5X,A)') &
+          'DEBUG: Delta v_xc = v_xc[n+n_c] - v_xc[n], diagonal in the Wannier basis'
       WRITE(stdout, '(5X,A)') &
-          '# ik_eff  band       smooth (Ry)          Q (Ry)           AE-PS (Ry)' // &
+          '# iwann       smooth (Ry)          Q (Ry)           AE-PS (Ry)' // &
           '          total (Ry)          total (eV)'
-      DO ik_eff = 1, nkstot_eff
-        DO ibnd = 1, nbnd
-          WRITE(stdout, '(5X,2I8,5ES20.10)') ik_eff, ibnd, &
-              REAL(delta_smooth_diag(ibnd,ik_eff), DP), &
-              REAL(delta_q_diag(ibnd,ik_eff), DP), &
-              REAL(delta_aeps_diag(ibnd,ik_eff), DP), &
-              REAL(delta_smooth_diag(ibnd,ik_eff) + delta_q_diag(ibnd,ik_eff) + &
-                   delta_aeps_diag(ibnd,ik_eff), DP), &
-              REAL(delta_smooth_diag(ibnd,ik_eff) + delta_q_diag(ibnd,ik_eff) + &
-                   delta_aeps_diag(ibnd,ik_eff), DP) * rytoev
-        END DO
+      DO iw = 1, num_wann
+        WRITE(stdout, '(5X,I8,5ES20.10)') iw, &
+            REAL(delta_smooth_w(iw,iw), DP), &
+            REAL(delta_q_w(iw,iw), DP), &
+            REAL(delta_aeps_w(iw,iw), DP), &
+            REAL(delta_smooth_w(iw,iw) + delta_q_w(iw,iw) + delta_aeps_w(iw,iw), DP), &
+            REAL(delta_smooth_w(iw,iw) + delta_q_w(iw,iw) + delta_aeps_w(iw,iw), DP) * rytoev
       END DO
     END IF
 
@@ -487,7 +477,7 @@ CONTAINS
     ! -----------------------------------------------------------------------
     DEALLOCATE(d_us, d_paw, d_q_delta, d_us_zero, d_paw_zero, d_diag)
     DEALLOCATE(v_smooth, delta_vxc, delta_vxc_s)
-    DEALLOCATE(delta_smooth_diag, delta_q_diag, delta_aeps_diag)
+    DEALLOCATE(delta_smooth_w, delta_q_w, delta_aeps_w)
     DEALLOCATE(tmp_rot, tmp_res, d_aux, d_tot)
     CALL destroy_scf_type(v_Hxc_val)
 
@@ -562,9 +552,38 @@ CONTAINS
   END SUBROUTINE add_paw
 
 
-  ! ===========================================================================
-  !  Output: one-body matrix element file
-  ! ===========================================================================
+
+  SUBROUTINE rotate_to_wann(d_ks_in, u_k, tmp_rot, d_wann)
+    !! Rotates a KS-basis matrix to the Wannier basis: W = U^dag * V * U,
+    !! restricted to the effective band window starting at iband_start.
+
+    USE wvfct,        ONLY : nbnd
+    USE control_kcw,  ONLY : num_wann
+    USE two_body_int, ONLY : nbnd_eff, iband_start
+
+    IMPLICIT NONE
+
+    COMPLEX(DP), INTENT(IN)    :: d_ks_in(nbnd, nbnd)
+    !! Matrix in the KS basis
+    COMPLEX(DP), INTENT(IN)    :: u_k(nbnd_eff, num_wann)
+    !! Total rotation matrix at this k-point
+    COMPLEX(DP), INTENT(INOUT) :: tmp_rot(nbnd_eff, num_wann)
+    !! Workspace
+    COMPLEX(DP), INTENT(OUT)   :: d_wann(num_wann, num_wann)
+    !! Result in the Wannier basis
+
+    CALL ZGEMM('N', 'N', nbnd_eff, num_wann, nbnd_eff, (1.0D0, 0.0D0), &
+                d_ks_in(iband_start, iband_start), nbnd,               &
+                u_k, nbnd_eff,                                         &
+                (0.0D0, 0.0D0), tmp_rot, nbnd_eff)
+
+    CALL ZGEMM('C', 'N', num_wann, num_wann, nbnd_eff, (1.0D0, 0.0D0), &
+                u_k, nbnd_eff,                                         &
+                tmp_rot, nbnd_eff,                                     &
+                (0.0D0, 0.0D0), d_wann, num_wann)
+
+  END SUBROUTINE rotate_to_wann
+
 
   SUBROUTINE write_one_body(num_bands)
     !! Writes the one-body Hamiltonian and V_Hxc matrix elements to H_one_body.txt.
@@ -616,148 +635,6 @@ CONTAINS
 
   END SUBROUTINE write_one_body
 
-  SUBROUTINE v_h( rhog, ehart, charge, v )
-    !----------------------------------------------------------------------------
-    !! Hartree potential VH(r) from n(G)
-    !
-    USE constants,         ONLY : fpi, e2
-    USE kinds,             ONLY : DP
-    USE fft_base,          ONLY : dfftp
-    USE fft_rho,           ONLY : rho_g2r
-    USE gvect,             ONLY : ngm, gg, gstart
-    USE lsda_mod,          ONLY : nspin
-    USE cell_base,         ONLY : omega, tpiba2
-    USE control_flags,     ONLY : gamma_only
-    USE mp_bands,          ONLY : intra_bgrp_comm
-    USE mp,                ONLY : mp_sum
-    USE martyna_tuckerman, ONLY : wg_corr_h, do_comp_mt
-    USE esm,               ONLY : do_comp_esm, esm_hartree, esm_bc
-    USE Coul_cut_2D,       ONLY : do_cutoff_2D, cutoff_2D, cutoff_hartree  
-    !
-    IMPLICIT NONE
-    !
-    COMPLEX(DP), INTENT(IN) :: rhog(ngm)
-    !! the charge density in reciprocal space
-    REAL(DP), INTENT(INOUT) :: v(dfftp%nnr,nspin)
-    !! Hartree potential
-    REAL(DP), INTENT(OUT) :: ehart
-    !! Hartree energy
-    REAL(DP), INTENT(OUT) :: charge
-    !
-    !  ... local variables
-    !
-    REAL(DP)              :: fac
-    REAL(DP), ALLOCATABLE :: aux1(:,:), vh(:)
-    REAL(DP)              :: rgtot_re, rgtot_im, eh_corr
-    INTEGER               :: is, ig
-    COMPLEX(DP), ALLOCATABLE :: aux(:), rgtot(:), vaux(:)
-    INTEGER               :: nt
-    !
-    CALL start_clock( 'v_h' )
-    !
-    ALLOCATE( aux(dfftp%nnr), aux1(2,ngm), vh(dfftp%nnr) )
-    charge = 0.D0
-    !
-    IF ( gstart == 2 ) THEN
-       !
-       charge = omega*REAL( rhog(1) )
-       !
-    ENDIF
-    !
-    CALL mp_sum( charge, intra_bgrp_comm )
-    !
-    ! ... calculate hartree potential in G-space (NB: V(G=0)=0 )
-    !
-    IF ( do_comp_esm .AND. ( esm_bc .NE. 'pbc' ) ) THEN
-       !
-       ! ... calculate modified Hartree potential for ESM
-       !
-       CALL esm_hartree( rhog, ehart, aux )
-       !
-    ELSE
-       !
-       ehart     = 0.D0
-       aux1(:,:) = 0.D0
-       !
-       IF (do_cutoff_2D) THEN  !TS
-          CALL cutoff_hartree(rhog(:), aux1, ehart)
-       ELSE
-  !$omp parallel do private( fac, rgtot_re, rgtot_im ), reduction(+:ehart)
-          DO ig = gstart, ngm
-             !
-             fac = 1.D0 / gg(ig) 
-             !
-             rgtot_re = REAL(  rhog(ig) )
-             rgtot_im = AIMAG( rhog(ig) )
-             !
-             ehart = ehart + ( rgtot_re**2 + rgtot_im**2 ) * fac
-             !
-             aux1(1,ig) = rgtot_re * fac
-             aux1(2,ig) = rgtot_im * fac
-             !
-          ENDDO
-  !$omp end parallel do
-       ENDIF
-       !
-       fac = e2 * fpi / tpiba2
-       !
-       ehart = ehart * fac
-       !
-       aux1 = aux1 * fac
-       !
-       IF ( gamma_only ) THEN
-          !
-          ehart = ehart * omega
-          !
-       ELSE
-          !
-          ehart = ehart * 0.5D0 * omega
-          !
-       ENDIF
-       !
-       IF (do_comp_mt) THEN
-          ALLOCATE( vaux(ngm), rgtot(ngm) )
-          rgtot(:) = rhog(:)
-          CALL wg_corr_h( omega, ngm, rgtot, vaux, eh_corr )
-          aux1(1,1:ngm) = aux1(1,1:ngm) + REAL( vaux(1:ngm))
-          aux1(2,1:ngm) = aux1(2,1:ngm) + AIMAG(vaux(1:ngm))
-          ehart = ehart + eh_corr
-          DEALLOCATE( rgtot, vaux )
-       ENDIF
-       !
-       CALL mp_sum( ehart, intra_bgrp_comm )
-       !
-       aux(1:ngm) = CMPLX( aux1(1,1:ngm), aux1(2,1:ngm), KIND=DP )
-       !
-    ENDIF
-    !
-    ! ... transform Hartree potential to real space
-    !
-    CALL rho_g2r( dfftp, aux, vh )
-    !
-    ! ... add Hartree potential to the xc potential
-    !
-    IF ( nspin == 4 ) THEN
-       !
-       v(:,1) = v(:,1) + vh(:)
-       !
-    ELSE
-       !
-       DO is = 1, nspin
-          !
-          v(:,is) = v(:,is) + vh(:)
-          !
-       ENDDO
-       !
-    ENDIF
-    !
-    DEALLOCATE( aux, aux1, vh )
-    !
-    CALL stop_clock( 'v_h' )
-    !
-    RETURN
-    !
-  END SUBROUTINE v_h
 
   SUBROUTINE v_xc( rho, rho_core, rhog_core, etxc, vtxc, v )
     !----------------------------------------------------------------------------
