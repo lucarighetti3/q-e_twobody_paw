@@ -25,46 +25,25 @@ MODULE one_body_int
   COMPLEX(DP), ALLOCATABLE :: u_total(:,:,:)
   !! Total rotation matrix: U_total = U_opt * U_wann
 
-  ! ---------------------------------------------------------------------------
-  ! Three competing descriptions of the same core-valence physics, all in the
-  ! Wannier basis and all kept OUT of h_one_body so they can be compared.
-  !
-  !   h_one_body = H_KS - v_H[n_v] - v_xc[n_v]
-  !
-  ! so h_one_body still carries +Delta_vxc as a DFT stand-in for core-valence
-  ! exchange.  The CASCI Hamiltonian of the technical note instead wants
-  !
-  !   h_CAS = h_one_body - Delta_vxc - K_c
-  !
-  ! v_xc[n_c] is not a term in h at all: it is the linear-core estimate of the
-  ! same physics, reported alongside for reference.
-  ! ---------------------------------------------------------------------------
-
+  ! Three competing descriptions of the same core-valence physics
   COMPLEX(DP), ALLOCATABLE :: k_core(:,:)
-  !! Frozen-core exchange K_c (Ry).  Enters h_CAS with a MINUS sign.
+  !! Frozen-core exchange K_c (Ry).  
 
   COMPLEX(DP), ALLOCATABLE :: delta_vxc_w(:,:)
-  !! Delta v_xc = v_xc[n_v+n_c] - v_xc[n_v] (Ry), total of smooth + Q + AE-PS.
-  !! Enters h_CAS with a MINUS sign.
+  !! Delta v_xc = v_xc[n_v+n_c] - v_xc[n_v] (Ry)
 
   COMPLEX(DP), ALLOCATABLE :: v_xc_core_w(:,:)
-  !! v_xc[n_c]: XC potential evaluated on the core density alone, zero valence
-  !! density (Ry), total of smooth + Q + AE-PS.  Diagnostic only.
+  !! v_xc[n_c]: XC potential evaluated on the core density only (Ry)
 
   LOGICAL :: have_core_exchange = .FALSE.
-  !! .TRUE. if K_c could actually be evaluated (PAW + GIPAW core orbitals)
+  !! .TRUE. if K_c could actually be evaluated (with GIPAW core orbitals)
 
 CONTAINS
 
-  ! ===========================================================================
-  !  Main driver: compute one-body Hamiltonian in the Wannier basis
-  ! ===========================================================================
-
+  
   SUBROUTINE compute_one_body_matrix(num_bands)
-    !! Computes the one-body matrix elements in the Wannier basis:
-    !!   H_0 = H_KS - V_Hxc
-    !! where H_KS is built from KS eigenvalues and V_Hxc from the
-    !! self-consistent potential.
+    !! Main driver: computes the one-body matrix elements in the Wannier basis:
+    !!   H_0 = H_KS - V_Hxc [n_v + n_c] - K_c [n_c]
 
     USE wvfct,       ONLY : npw, nbnd, et
     USE klist,       ONLY : nkstot, nks
@@ -78,7 +57,6 @@ CONTAINS
     USE io_global,   ONLY : stdout
     USE two_body_int, ONLY : nbnd_eff, iband_start
     
-
 
     IMPLICIT NONE
 
@@ -94,10 +72,13 @@ CONTAINS
 
     IF (ALLOCATED(h_one_body)) DEALLOCATE(h_one_body)
     IF (ALLOCATED(v_hxc))      DEALLOCATE(v_hxc)
+    IF (ALLOCATED(k_core))     DEALLOCATE(k_core)
     ALLOCATE(h_one_body(num_wann, num_wann))
     ALLOCATE(v_hxc(num_wann, num_wann))
+    ALLOCATE(k_core(num_wann, num_wann))
     h_one_body = (0.D0, 0.D0)
     v_hxc      = (0.D0, 0.D0)
+    k_core     = (0.D0, 0.D0)
 
     ALLOCATE(u_tmp(nbnd_eff, num_wann))
     IF (ALLOCATED(u_total)) DEALLOCATE(u_total)
@@ -109,13 +90,10 @@ CONTAINS
 
     current_spin = 1
 
-    ! -----------------------------------------------------------------------
     ! Build H_KS in the Wannier basis from KS eigenvalues
-    ! -----------------------------------------------------------------------
     DO ik = 1, nks
       IF (lsda) current_spin = isk(ik)
       IF (lsda .AND. current_spin /= spin_component) CYCLE
-
       global_ik = global_kpoint_index(nkstot, ik)
       ik_eff    = global_ik - (spin_component - 1) * nkstot_eff
 
@@ -136,7 +114,6 @@ CONTAINS
         END DO
       END IF
       
-
       ! Scale rotation matrix by KS eigenvalues: u_tmp(n,j) = E(n) * U(n,j)
       DO j = 1, num_wann
         u_tmp(:, j) = CMPLX(et(iband_start:, ik), 0.0_DP, kind=DP) * u_total(:, j, ik_eff)
@@ -149,24 +126,17 @@ CONTAINS
 
     CALL mp_sum(h_one_body, inter_pool_comm)
     DEALLOCATE(u_tmp)
-
-    ! -----------------------------------------------------------------------
-    ! Compute V_Hxc in the Wannier basis and subtract from H_KS
-    ! -----------------------------------------------------------------------
+    
+    ! Compute V_Hxc [n_v + n_c] in the Wannier basis 
     CALL v_H_xc_wann()
 
-    ! WRITE(stdout, *) 'Computed KS matrix in wannier basis', h_one_body
-
-    h_one_body = h_one_body - v_hxc
-
-  
-    ! Frozen-core exchange K_c in the Wannier basis.
-    IF (ALLOCATED(k_core)) DEALLOCATE(k_core)
-    ALLOCATE(k_core(num_wann, num_wann))
-    k_core = (0.0_DP, 0.0_DP)
+    ! Frozen-core exchange K_c in the Wannier basis
     CALL core_exchange_wann(k_core)
+    ! Final one-body term : H_0 = H_KS - V_Hxc [n_v + n_c] - K_c [n_c]
+    
+    h_one_body = h_one_body - v_hxc - k_core
 
-    ! v_xc[n_c]: linear-core estimate of the same physics, own k-loop.
+    ! TO DEBUG v_xc[n_c]: 
     IF (ALLOCATED(v_xc_core_w)) DEALLOCATE(v_xc_core_w)
     ALLOCATE(v_xc_core_w(num_wann, num_wann))
     v_xc_core_w = (0.0_DP, 0.0_DP)
@@ -176,10 +146,6 @@ CONTAINS
 
   END SUBROUTINE compute_one_body_matrix
 
-
-  ! ===========================================================================
-  !  Hartree + XC potential in the Wannier basis
-  ! ===========================================================================
 
   SUBROUTINE v_H_xc_wann()
     !! Computes the Hartree + exchange-correlation potential matrix elements
@@ -311,12 +277,12 @@ CONTAINS
 
     
     ! Core-free Hxc potential: v_H[rho] + v_xc[rho | rho_core = 0]
-    CALL create_scf_type(v_Hxc_val)
+    ! CALL create_scf_type(v_Hxc_val)
     ALLOCATE(zero_rc(dfftp%nnr), zero_rgc(ngm))
     zero_rc = 0.0_DP ; zero_rgc = (0.0_DP, 0.0_DP) ; efield_l = 0.0_DP
 
-    CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
-                  efield_l, charge_l, v_Hxc_val)
+    ! CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
+    !               efield_l, charge_l, v_Hxc_val)
 
     ! TO DEBUG ONLY : frozen core approx error in v_xc
     !!  delta v_xc = v_xc[rho+rho_core] - v_xc[rho].
@@ -337,29 +303,32 @@ CONTAINS
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
-        CALL fft_interpolate(dfftp, v_Hxc_val%of_r(:, is), dffts, v_smooth(:, is))
+        !CALL fft_interpolate(dfftp, v_Hxc_val%of_r(:, is), dffts, v_smooth(:, is))
+        CALL fft_interpolate(dfftp, v%of_r(:, is), dffts, v_smooth(:, is))
         ! DEBUG: delta v_xc on the smooth grid
         CALL fft_interpolate(dfftp, delta_vxc(:, is), dffts, delta_vxc_s(:, is))
       END DO
     ELSE
-      v_smooth(:,:) = v_Hxc_val%of_r(:,:)
+      !v_smooth(:,:) = v_Hxc_val%of_r(:,:)
+      v_smooth(:,:) = v%of_r(:,:)
       delta_vxc_s(:,:) = delta_vxc(:,:)
     END IF
 
     ! US/PAW contributions
     ! Augmentation (Q) term uses the same core-free potential 
-    IF (okvan) CALL newq(v_Hxc_val%of_r, d_us, .TRUE.)
+    !IF (okvan) CALL newq(v_Hxc_val%of_r, d_us, .TRUE.)
+    IF (okvan) CALL newq(v%of_r, d_us, .TRUE.)
     ! DEBUG: Q contribution from the frozen-core XC correction.
     IF (okvan) CALL newq(delta_vxc, d_q_delta, .TRUE.)
     
     IF (okpaw) THEN
       ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
       
-      ! -- DEBUG: full-core one-center D, kept only for its XC energies.
+      ! -- DEBUG: no-core one-center D, kept only for its XC energies.
       !     NB: e_cmp requires 'energy' to be present too 
       ALLOCATE(e_cmp_full(nat,2,2), e_cmp_nocore(nat,2,2))
       e_cmp_full = 0.0_DP ; e_cmp_nocore = 0.0_DP
-      CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_full, core=.TRUE.)
+      CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_nocore, core=.FALSE.)
 
       ! Temporarily zero the AE/PS core charges, in order to not modify the PAW_potential 
       ! mmax = MAXVAL(upf(1:ntyp)%mesh)
@@ -375,8 +344,8 @@ CONTAINS
       !     upf(nt)%paw%ae_rho_atc(:) = 0.0_DP
       !   END IF
       ! END DO
-      ! ! CALL PAW with zero core
-      CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_nocore, core=.FALSE.)
+      ! ! CALL PAW with zero core 
+      CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_full, core=.TRUE.)
 
       ! Restore the core charges (not needed: the core is now switched off
       ! inside PAW_potential via the 'core' argument, upf is left untouched)
@@ -408,7 +377,7 @@ CONTAINS
       DEALLOCATE(e_cmp_full, e_cmp_nocore)
 
       ! paw terms: v_Hxc [n_v + n_c] - v_Hxc[n_v]. the Hartree pieces cancel
-      d_diag = d_diag - d_paw
+      d_diag = d_paw - d_diag
     END IF
 
     ! Loop over k-points: build V_Hxc matrix and rotate to Wannier basis
@@ -528,7 +497,7 @@ CONTAINS
     DEALLOCATE(v_smooth, delta_vxc, delta_vxc_s)
     DEALLOCATE(delta_smooth_w, delta_q_w, delta_aeps_w)
     DEALLOCATE(tmp_rot, tmp_res, d_aux, d_tot)
-    CALL destroy_scf_type(v_Hxc_val)
+    !CALL destroy_scf_type(v_Hxc_val)
 
   END SUBROUTINE v_H_xc_wann
 
@@ -1294,13 +1263,7 @@ CONTAINS
       END DO
     END DO
 
-    ! -----------------------------------------------------------------------
-    ! The three core-valence terms, none of them included in h_ij above.
-    ! Sign convention, stated again in each block header:
-    !     h_CAS = h_ij - Delta_vxc_ij - K_c_ij
-    ! All matrices are written with their bare, as-computed sign.
-    ! -----------------------------------------------------------------------
-
+  
     ! --- Delta v_xc = v_xc[n_v+n_c] - v_xc[n_v] ---
     IF (ALLOCATED(delta_vxc_w)) THEN
       WRITE(iun_onebody, '(A, I5)') &
