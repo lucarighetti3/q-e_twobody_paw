@@ -56,6 +56,7 @@ CONTAINS
     USE scf,         ONLY : v_of_0
     USE io_global,   ONLY : stdout
     USE two_body_int, ONLY : nbnd_eff, iband_start
+    USE paw_variables, ONLY : okpaw
     
 
     IMPLICIT NONE
@@ -132,9 +133,16 @@ CONTAINS
 
     ! Frozen-core exchange K_c in the Wannier basis
     CALL core_exchange_wann(k_core)
-    ! Final one-body term : H_0 = H_KS - V_Hxc [n_v + n_c] - K_c [n_c]
     
-    h_one_body = h_one_body - v_hxc - k_core
+    IF (okpaw) THEN 
+      WRITE(stdout, '(5X,A)') '--- One-body Hamiltonian PAW with Kc ---'
+    ! Final one-body term PAW : H_0 = H_KS - V_H [n_v] - V_xc [n_v + n_c] - K_c [n_c]
+      h_one_body = h_one_body - v_hxc - k_core
+    ELSE
+      WRITE(stdout, '(5X,A)') '--- One-body Hamiltonian NC ---'
+    ! Final one-body term NC : H_0 = H_KS - V_H [n_v] - V_xc [n_v]
+      h_one_body = h_one_body - v_hxc
+    END IF
 
     ! TO DEBUG v_xc[n_c]: 
     IF (ALLOCATED(v_xc_core_w)) DEALLOCATE(v_xc_core_w)
@@ -208,8 +216,10 @@ CONTAINS
     INTEGER :: nt, mmax
     
     ! --- Only for DEBUG ---
-    REAL(DP), ALLOCATABLE :: d_diag(:,:,:)
-    !! Discarded D from the full-core PAW_potential (diagnostic only)
+    REAL(DP), ALLOCATABLE :: d_paw_val(:,:,:)
+    !! PAW_potential with only valence charge (diagnostic only)
+    REAL(DP), ALLOCATABLE :: delta_paw(:,:,:)
+    !! Difference between the full PAW_potential and the valence-only one
     REAL(DP), ALLOCATABLE :: e_cmp_full(:,:,:), e_cmp_nocore(:,:,:)
     !! Energy breakdown (nat, H/XC, AE/PS) with and without the frozen core
     REAL(DP), ALLOCATABLE :: vxc_full(:,:), vxc_nocore(:,:)
@@ -245,7 +255,8 @@ CONTAINS
     ALLOCATE(d_q_delta(nhm, nhm, nat, nspin))
     ALLOCATE(d_us_zero(nhm, nhm, nat, nspin))
     ALLOCATE(d_paw_zero(nhm * (nhm + 1) / 2, nat, nspin))
-    ALLOCATE(d_diag(nhm * (nhm + 1) / 2, nat, nspin))
+    ALLOCATE(d_paw_val(nhm * (nhm + 1) / 2, nat, nspin))
+    ALLOCATE(delta_paw(nhm * (nhm + 1) / 2, nat, nspin))
     ALLOCATE(tmp_rot(nbnd_eff, num_wann))
     ALLOCATE(tmp_res(num_wann, num_wann))
     ALLOCATE(d_aux(nhm, nbnd))
@@ -262,7 +273,8 @@ CONTAINS
     d_q_delta         = 0.0_DP
     d_us_zero         = 0.0_DP
     d_paw_zero        = 0.0_DP
-    d_diag            = 0.0_DP
+    d_paw_val         = 0.0_DP
+    delta_paw         = 0.0_DP
     delta_smooth_w = (0.0_DP, 0.0_DP)
     delta_q_w      = (0.0_DP, 0.0_DP)
     delta_aeps_w   = (0.0_DP, 0.0_DP)
@@ -275,14 +287,15 @@ CONTAINS
     IF (okpaw .AND. .NOT. okvan) &
         CALL errore('v_H_xc_wann', 'okpaw=.true. but okvan=.false.: missing US Q_ij contribution', 1)
 
-    
-    ! Core-free Hxc potential: v_H[rho] + v_xc[rho | rho_core = 0]
-    ! CALL create_scf_type(v_Hxc_val)
     ALLOCATE(zero_rc(dfftp%nnr), zero_rgc(ngm))
     zero_rc = 0.0_DP ; zero_rgc = (0.0_DP, 0.0_DP) ; efield_l = 0.0_DP
 
-    ! CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
-    !               efield_l, charge_l, v_Hxc_val)
+    IF (.NOT. okpaw .AND. .NOT. okvan) THEN
+    ! Valence Hxc potential: v_H[rho] + v_xc[rho | rho_core = 0] for NC case
+      CALL create_scf_type(v_Hxc_val)
+      CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
+                   efield_l, charge_l, v_Hxc_val)
+    END IF
 
     ! TO DEBUG ONLY : frozen core approx error in v_xc
     !!  delta v_xc = v_xc[rho+rho_core] - v_xc[rho].
@@ -299,85 +312,46 @@ CONTAINS
         etxc_full, etxc_nocore, etxc_full - etxc_nocore
     !END DEBUG
 
-
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
-        !CALL fft_interpolate(dfftp, v_Hxc_val%of_r(:, is), dffts, v_smooth(:, is))
-        CALL fft_interpolate(dfftp, v%of_r(:, is), dffts, v_smooth(:, is))
+        IF (okpaw) THEN
+          CALL fft_interpolate(dfftp, v%of_r(:, is), dffts, v_smooth(:, is))
+        ELSE
+          CALL fft_interpolate(dfftp, v_Hxc_val%of_r(:, is), dffts, v_smooth(:, is))
+        END IF
         ! DEBUG: delta v_xc on the smooth grid
         CALL fft_interpolate(dfftp, delta_vxc(:, is), dffts, delta_vxc_s(:, is))
       END DO
     ELSE
-      !v_smooth(:,:) = v_Hxc_val%of_r(:,:)
-      v_smooth(:,:) = v%of_r(:,:)
+      IF (okpaw) THEN
+        v_smooth(:,:) = v%of_r(:,:)
+      ELSE
+        v_smooth(:,:) = v_Hxc_val%of_r(:,:)
+      END IF
+      ! DEBUG: delta v_xc 
       delta_vxc_s(:,:) = delta_vxc(:,:)
     END IF
 
-    ! US/PAW contributions
-    ! Augmentation (Q) term uses the same core-free potential 
-    !IF (okvan) CALL newq(v_Hxc_val%of_r, d_us, .TRUE.)
+    ! US/PAW contributions, Augmentation (Q) term 
     IF (okvan) CALL newq(v%of_r, d_us, .TRUE.)
     ! DEBUG: Q contribution from the frozen-core XC correction.
     IF (okvan) CALL newq(delta_vxc, d_q_delta, .TRUE.)
     
-    IF (okpaw) THEN
-      ! One-center part: evaluate PAW_potential with the frozen core removed (v_xc[n1] instead of v_xc[n1+nc]) 
-      
-      ! -- DEBUG: no-core one-center D, kept only for its XC energies.
-      !     NB: e_cmp requires 'energy' to be present too 
-      ALLOCATE(e_cmp_full(nat,2,2), e_cmp_nocore(nat,2,2))
-      e_cmp_full = 0.0_DP ; e_cmp_nocore = 0.0_DP
-      CALL PAW_potential(rho%bec, d_diag, e_dum, e_cmp_nocore, core=.FALSE.)
+    IF (okpaw) THEN 
+      ! DEBUG: PAW_potential with the frozen core removed (v_xc[n1])
+      ! NB: e_cmp requires 'energy' to be present too 
+      ALLOCATE(e_cmp_nocore(nat,2,2)) 
+      e_cmp_nocore = 0.0_DP
+      CALL PAW_potential(rho%bec, d_paw_val, e_dum, e_cmp_nocore, core=.FALSE.)
+      !END DEBUG
 
-      ! Temporarily zero the AE/PS core charges, in order to not modify the PAW_potential 
-      ! mmax = MAXVAL(upf(1:ntyp)%mesh)
-      ! ALLOCATE(save_atc(mmax, ntyp), save_ae(mmax, ntyp))
-      ! save_atc = 0.0_DP ; save_ae = 0.0_DP
-      ! DO nt = 1, ntyp
-      !   IF (ALLOCATED(upf(nt)%rho_atc)) THEN
-      !     save_atc(1:upf(nt)%mesh, nt) = upf(nt)%rho_atc(:)
-      !     upf(nt)%rho_atc(:) = 0.0_DP
-      !   END IF
-      !   IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) THEN
-      !     save_ae(1:upf(nt)%mesh, nt) = upf(nt)%paw%ae_rho_atc(:)
-      !     upf(nt)%paw%ae_rho_atc(:) = 0.0_DP
-      !   END IF
-      ! END DO
-      ! ! CALL PAW with zero core 
+      ALLOCATE(e_cmp_full(nat,2,2))
+      e_cmp_full = 0.0_DP
       CALL PAW_potential(rho%bec, d_paw, e_dum, e_cmp_full, core=.TRUE.)
 
-      ! Restore the core charges (not needed: the core is now switched off
-      ! inside PAW_potential via the 'core' argument, upf is left untouched)
-      ! DO nt = 1, ntyp
-      !   IF (ALLOCATED(upf(nt)%rho_atc)) &
-      !       upf(nt)%rho_atc(:) = save_atc(1:upf(nt)%mesh, nt)
-      !   IF (ALLOCATED(upf(nt)%paw%ae_rho_atc)) &
-      !       upf(nt)%paw%ae_rho_atc(:) = save_ae(1:upf(nt)%mesh, nt)
-      ! END DO
-      ! DEALLOCATE(save_atc, save_ae)
-
-      ! --- DEBUG: one-center XC energies (Ry), AE and PS separately.
-      !     e_cmp(ia, XC=2, AE=1/PS=2) already carries the AE(+)/PS(-) sign
-      !     here we sum over atoms ia
-      exc_ae_full =   SUM(e_cmp_full(:,2,1))
-      exc_ps_full = - SUM(e_cmp_full(:,2,2))
-      exc_ae_nc   =   SUM(e_cmp_nocore(:,2,1))
-      exc_ps_nc   = - SUM(e_cmp_nocore(:,2,2))
-      CALL mp_sum(exc_ae_full, intra_image_comm)
-      CALL mp_sum(exc_ps_full, intra_image_comm)
-      CALL mp_sum(exc_ae_nc,   intra_image_comm)
-      CALL mp_sum(exc_ps_nc,   intra_image_comm)
-      WRITE(stdout, '(5X,A,3ES18.9)') 'AE    : E_xc[n1+n_c], E_xc[n1], diff = ', &
-          exc_ae_full, exc_ae_nc, exc_ae_full - exc_ae_nc
-      WRITE(stdout, '(5X,A,3ES18.9)') 'PS    : E_xc[n1~+n_c~], E_xc[n1~], diff = ', &
-          exc_ps_full, exc_ps_nc, exc_ps_full - exc_ps_nc
-      WRITE(stdout, '(5X,A,ES18.9)')  'one-center (AE-PS) frozen-core XC     = ', &
-          (exc_ae_full - exc_ae_nc) - (exc_ps_full - exc_ps_nc)
-      DEALLOCATE(e_cmp_full, e_cmp_nocore)
-
-      ! paw terms: v_Hxc [n_v + n_c] - v_Hxc[n_v]. the Hartree pieces cancel
-      d_diag = d_paw - d_diag
+      ! paw terms: v_xc [n_v + n_c] - v_xc[n_v]. the Hartree pieces cancel
+      delta_paw = d_paw - d_paw_val
     END IF
 
     ! Loop over k-points: build V_Hxc matrix and rotate to Wannier basis
@@ -419,25 +393,24 @@ CONTAINS
 
       CALL mp_sum(d_ks, intra_bgrp_comm)
       
-      d_q_ks    = (0.0D0, 0.0D0)
-      d_aeps_ks = (0.0D0, 0.0D0)
       ! Add US / PAW non-local contributions
       IF (okvan .OR. okpaw) THEN
         CALL compute_becpsi(npw, igk_k(:, ik), xk(:, ik), psi, becphi)
 
-        ! DEBUG: 
+        ! DEBUG:
+        d_q_ks    = (0.0D0, 0.0D0)
+        d_aeps_ks = (0.0D0, 0.0D0) 
         ! \int Q v_eff contribution to delta v_xc, d_paw = 0 
         CALL add_paw(d_q_delta, d_paw_zero, becphi%k, d_q_ks, d_aux, d_tot)
         ! PAW one-center AE-PS contribution, d_us = 0 
         IF (okpaw) &
-          CALL add_paw(d_us_zero, d_diag, becphi%k, d_aeps_ks, d_aux, d_tot)
+          CALL add_paw(d_us_zero, delta_paw, becphi%k, d_aeps_ks, d_aux, d_tot)
         !END DEBUG
 
         CALL add_paw(d_us, d_paw, becphi%k, d_ks, d_aux, d_tot)
       END IF
 
-      ! DEBUG: rotate each Delta v_xc piece to the Wannier basis and accumulate
-      ! over k-points, exactly as done below for the full V_Hxc (d_ks).
+      ! DEBUG: rotate each Delta v_xc piece to the Wannier basis
       CALL rotate_to_wann(d_smooth_ks, u_total(:,:, ik_eff), tmp_rot, tmp_res)
       delta_smooth_w = delta_smooth_w + weight_q * tmp_res
 
@@ -467,9 +440,7 @@ CONTAINS
     CALL mp_sum(delta_q_w,      inter_pool_comm)
     CALL mp_sum(delta_aeps_w,   inter_pool_comm)
 
-    ! Keep the total: it is one of the three terms compared on output, and it
-    ! is needed as a full matrix (K_c is not diagonal in the Wannier basis, so
-    ! a diagonal-only comparison would hide differences in orbital mixing).
+    ! DEBUG: total Delta v_xc in the Wannier basis
     IF (ALLOCATED(delta_vxc_w)) DEALLOCATE(delta_vxc_w)
     ALLOCATE(delta_vxc_w(num_wann, num_wann))
     delta_vxc_w = delta_smooth_w + delta_q_w + delta_aeps_w
@@ -490,21 +461,15 @@ CONTAINS
       END DO
     END IF
 
-    ! -----------------------------------------------------------------------
-    ! Clean up
-    ! -----------------------------------------------------------------------
-    DEALLOCATE(d_us, d_paw, d_q_delta, d_us_zero, d_paw_zero, d_diag)
+    DEALLOCATE(d_us, d_paw, d_q_delta, d_us_zero, d_paw_zero, d_paw_val)
     DEALLOCATE(v_smooth, delta_vxc, delta_vxc_s)
     DEALLOCATE(delta_smooth_w, delta_q_w, delta_aeps_w)
     DEALLOCATE(tmp_rot, tmp_res, d_aux, d_tot)
-    !CALL destroy_scf_type(v_Hxc_val)
+    IF (.NOT. okpaw .AND. .NOT. okvan) &
+      CALL destroy_scf_type(v_Hxc_val)
 
   END SUBROUTINE v_H_xc_wann
 
-
-  ! ===========================================================================
-  !  US / PAW non-local D-matrix contribution
-  ! ===========================================================================
 
   SUBROUTINE add_paw(d_us, d_paw, becphi, d_ks, d_aux, d_tot)
     !! Adds US/PAW non-local contributions (D_ij terms) to the KS-basis matrix.
@@ -568,7 +533,6 @@ CONTAINS
     END DO
 
   END SUBROUTINE add_paw
-
 
 
   SUBROUTINE rotate_to_wann(d_ks_in, u_k, tmp_rot, d_wann)
