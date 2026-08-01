@@ -132,7 +132,7 @@ CONTAINS
     CALL v_H_xc_wann()
 
     ! Frozen-core exchange K_c in the Wannier basis
-    CALL core_exchange_wann(k_core)
+    IF (okpaw) CALL core_exchange_wann(k_core)
     
     IF (okpaw) THEN 
       WRITE(stdout, '(5X,A)') '--- One-body Hamiltonian PAW with Kc ---'
@@ -202,7 +202,11 @@ CONTAINS
     REAL(DP) :: ehart_l, etxc_l, vtxc_l, eth_l, charge_l, efield_l
     !! Throwaway energy outputs of the core-free v_of_rho call
     REAL(DP), ALLOCATABLE :: v_smooth(:,:)
-    !! Core-free Hxc potential v_H[rho] + v_xc[rho|core=0] on the smooth grid
+    !! Hxc potential to be subtracted, on the smooth grid
+    REAL(DP), ALLOCATABLE :: v_dense(:,:)
+    !! Same potential on the dense grid.  Bound ONCE below and then used for both
+    !! the smooth part and the augmentation (Q) term, so the two cannot drift
+    !! apart: PAW gets v_H[n_v] + v_xc[n_v+n_c], NC/US get v_H[n_v] + v_xc[n_v].
     REAL(DP), ALLOCATABLE :: zero_rc(:)
     !! Zero core charge (real)
     COMPLEX(DP), ALLOCATABLE :: zero_rgc(:)
@@ -290,11 +294,27 @@ CONTAINS
     ALLOCATE(zero_rc(dfftp%nnr), zero_rgc(ngm))
     zero_rc = 0.0_DP ; zero_rgc = (0.0_DP, 0.0_DP) ; efield_l = 0.0_DP
 
-    IF (.NOT. okpaw .AND. .NOT. okvan) THEN
-    ! Valence Hxc potential: v_H[rho] + v_xc[rho | rho_core = 0] for NC case
+    ! -----------------------------------------------------------------------
+    ! Choose the potential to subtract, ONCE.  Everything downstream (smooth
+    ! part and augmentation Q term) uses v_dense, so the two can never be built
+    ! from different potentials.
+    ! -----------------------------------------------------------------------
+    ALLOCATE(v_dense(dfftp%nnr, nspin))
+
+    IF (okpaw) THEN
+      ! PAW: K_c is available, so strip the DFT screening completely,
+      ! v_H[n_v] + v_xc[n_v+n_c] (this is what pw.x put in v%of_r, NLCC included).
+      ! The exact core-valence exchange is added back as -K_c by the caller.
+      v_dense(:,:) = v%of_r(:,:)
+    ELSE
+      ! NC and US: K_c cannot be built (no AE partial waves / GIPAW core
+      ! orbitals), so subtract only v_H[n_v] + v_xc[n_v | rho_core = 0] and
+      ! leave the DFT core-valence XC inside h_0 as the best available proxy.
       CALL create_scf_type(v_Hxc_val)
       CALL v_of_rho(rho, zero_rc, zero_rgc, ehart_l, etxc_l, vtxc_l, eth_l, &
                    efield_l, charge_l, v_Hxc_val)
+      v_dense(:,:) = v_Hxc_val%of_r(:,:)
+      CALL destroy_scf_type(v_Hxc_val)
     END IF
 
     ! TO DEBUG ONLY : frozen core approx error in v_xc
@@ -315,26 +335,19 @@ CONTAINS
     ! Smooth grid (for vloc_psi)
     IF (doublegrid) THEN
       DO is = 1, nspin
-        IF (okpaw) THEN
-          CALL fft_interpolate(dfftp, v%of_r(:, is), dffts, v_smooth(:, is))
-        ELSE
-          CALL fft_interpolate(dfftp, v_Hxc_val%of_r(:, is), dffts, v_smooth(:, is))
-        END IF
+        CALL fft_interpolate(dfftp, v_dense(:, is), dffts, v_smooth(:, is))
         ! DEBUG: delta v_xc on the smooth grid
         CALL fft_interpolate(dfftp, delta_vxc(:, is), dffts, delta_vxc_s(:, is))
       END DO
     ELSE
-      IF (okpaw) THEN
-        v_smooth(:,:) = v%of_r(:,:)
-      ELSE
-        v_smooth(:,:) = v_Hxc_val%of_r(:,:)
-      END IF
-      ! DEBUG: delta v_xc 
+      v_smooth(:,:) = v_dense(:,:)
+      ! DEBUG: delta v_xc
       delta_vxc_s(:,:) = delta_vxc(:,:)
     END IF
 
-    ! US/PAW contributions, Augmentation (Q) term 
-    IF (okvan) CALL newq(v%of_r, d_us, .TRUE.)
+    ! US/PAW contributions, Augmentation (Q) term -- same potential as the
+    ! smooth part above
+    IF (okvan) CALL newq(v_dense, d_us, .TRUE.)
     ! DEBUG: Q contribution from the frozen-core XC correction.
     IF (okvan) CALL newq(delta_vxc, d_q_delta, .TRUE.)
     
@@ -393,14 +406,19 @@ CONTAINS
 
       CALL mp_sum(d_ks, intra_bgrp_comm)
       
+      ! MUST be zeroed outside the okvan/okpaw branch: for NC neither is set
+      ! below, and these are automatic arrays, so leaving them uninitialised
+      ! feeds garbage into delta_q_w / delta_aeps_w.  For NC both stay zero,
+      ! for US only the Q term is filled (no one-center AE-PS).
+      d_q_ks    = (0.0D0, 0.0D0)
+      d_aeps_ks = (0.0D0, 0.0D0)
+
       ! Add US / PAW non-local contributions
       IF (okvan .OR. okpaw) THEN
         CALL compute_becpsi(npw, igk_k(:, ik), xk(:, ik), psi, becphi)
 
         ! DEBUG:
-        d_q_ks    = (0.0D0, 0.0D0)
-        d_aeps_ks = (0.0D0, 0.0D0) 
-        ! \int Q v_eff contribution to delta v_xc, d_paw = 0 
+        ! \int Q v_eff contribution to delta v_xc, d_paw = 0
         CALL add_paw(d_q_delta, d_paw_zero, becphi%k, d_q_ks, d_aux, d_tot)
         ! PAW one-center AE-PS contribution, d_us = 0 
         IF (okpaw) &
@@ -461,12 +479,12 @@ CONTAINS
       END DO
     END IF
 
-    DEALLOCATE(d_us, d_paw, d_q_delta, d_us_zero, d_paw_zero, d_paw_val)
-    DEALLOCATE(v_smooth, delta_vxc, delta_vxc_s)
+    DEALLOCATE(d_us, d_paw, d_q_delta, d_us_zero, d_paw_zero, d_paw_val, delta_paw)
+    DEALLOCATE(v_smooth, v_dense, delta_vxc, delta_vxc_s)
     DEALLOCATE(delta_smooth_w, delta_q_w, delta_aeps_w)
     DEALLOCATE(tmp_rot, tmp_res, d_aux, d_tot)
-    IF (.NOT. okpaw .AND. .NOT. okvan) &
-      CALL destroy_scf_type(v_Hxc_val)
+    IF (ALLOCATED(e_cmp_full))   DEALLOCATE(e_cmp_full)
+    IF (ALLOCATED(e_cmp_nocore)) DEALLOCATE(e_cmp_nocore)
 
   END SUBROUTINE v_H_xc_wann
 
@@ -1184,9 +1202,10 @@ CONTAINS
   SUBROUTINE write_one_body(num_bands)
     !! Writes the one-body Hamiltonian and V_Hxc matrix elements to H_one_body.txt.
 
-    USE io_global, ONLY : ionode
-    USE scf,       ONLY : vrs, v
-    USE fft_base,  ONLY : dfftp
+    USE io_global,     ONLY : ionode
+    USE scf,           ONLY : vrs, v
+    USE fft_base,      ONLY : dfftp
+    USE paw_variables, ONLY : okpaw
 
     IMPLICIT NONE
 
@@ -1204,6 +1223,25 @@ CONTAINS
     ! --- h_one_body ---
     WRITE(iun_onebody, '(A, I5)') &
         '# One-body matrix elements h_ij, num_bands = ', num_bands
+    IF (okpaw) THEN
+      WRITE(iun_onebody, '(A)') &
+          '# PAW: h_ij = H_KS - V_H[n_v] - V_xc[n_v+n_c] - K_c'
+      WRITE(iun_onebody, '(A)') &
+          '#      this IS h_deep_FC of the CASCI note (Eq. 13): use it as is.'
+      WRITE(iun_onebody, '(A)') &
+          '#      Delta_vxc and K_c below are diagnostics ALREADY folded in;'
+      WRITE(iun_onebody, '(A)') &
+          '#      do not subtract them again.'
+    ELSE
+      WRITE(iun_onebody, '(A)') &
+          '# NC/US: h_ij = H_KS - V_H[n_v] - V_xc[n_v]  (rho_core = 0)'
+      WRITE(iun_onebody, '(A)') &
+          '#      K_c is NOT available without AE partial waves + GIPAW core'
+      WRITE(iun_onebody, '(A)') &
+          '#      orbitals, so the DFT core-valence XC (= +Delta_vxc) is left'
+      WRITE(iun_onebody, '(A)') &
+          '#      inside h_ij as a proxy for it.'
+    END IF
     WRITE(iun_onebody, '(A)') &
         '# i_bnd  j_bnd       Re(h_ij)              Im(h_ij)'
 
@@ -1217,6 +1255,13 @@ CONTAINS
     ! --- v_hxc ---
     WRITE(iun_onebody, '(A, I5)') &
         '# Hartree + XC potential matrix elements v_hxc_ij, num_bands = ', num_bands
+    WRITE(iun_onebody, '(A)') &
+        '# the quantity actually subtracted from H_KS above:'
+    IF (okpaw) THEN
+      WRITE(iun_onebody, '(A)') '#   v_hxc_ij = V_H[n_v] + V_xc[n_v+n_c]'
+    ELSE
+      WRITE(iun_onebody, '(A)') '#   v_hxc_ij = V_H[n_v] + V_xc[n_v]'
+    END IF
     WRITE(iun_onebody, '(A)') &
         '# i_bnd  j_bnd       Re(v_hxc_ij)          Im(v_hxc_ij)'
 
@@ -1233,9 +1278,11 @@ CONTAINS
       WRITE(iun_onebody, '(A, I5)') &
           '# Delta_vxc_ij = v_xc[n_v+n_c] - v_xc[n_v] (Ry), num_bands = ', num_bands
       WRITE(iun_onebody, '(A)') &
-          '# total of smooth + Q + AE-PS. NOT included in h_ij.'
+          '# total of smooth + Q + AE-PS. DIAGNOSTIC.'
       WRITE(iun_onebody, '(A)') &
-          '# SIGN: h_CAS = h_ij - Delta_vxc_ij - K_c_ij'
+          '# PAW: already subtracted (it is part of v_hxc_ij) - do NOT subtract again.'
+      WRITE(iun_onebody, '(A)') &
+          '# NC/US: NOT subtracted - it is the core-valence XC still inside h_ij.'
       WRITE(iun_onebody, '(A)') &
           '# i_bnd  j_bnd       Re(Delta_vxc_ij)'
 
@@ -1271,9 +1318,11 @@ CONTAINS
       WRITE(iun_onebody, '(A, I5)') &
           '# K_c_ij = sum_c (i c|c j) (Ry), num_bands = ', num_bands
       WRITE(iun_onebody, '(A)') &
-          '# frozen-core exchange, AE one-center (PAW, psi_c_tilde = 0). NOT included in h_ij.'
+          '# frozen-core exchange, AE one-center (PAW, psi_c_tilde = 0).'
       WRITE(iun_onebody, '(A)') &
-          '# SIGN: h_CAS = h_ij - Delta_vxc_ij - K_c_ij'
+          '# ALREADY included in h_ij with a minus sign (h_ij = ... - K_c_ij).'
+      WRITE(iun_onebody, '(A)') &
+          '# Reported here only so the term can be inspected - do NOT subtract again.'
       WRITE(iun_onebody, '(A)') &
           '# i_bnd  j_bnd       Re(K_c_ij)'
 
