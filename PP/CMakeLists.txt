@@ -28,7 +28,6 @@ set(src_pp
     src/projections_mod.f90
     src/projwfc_box.f90
     src/two_body_int_mod.f90
-    src/two_body_int_2ind_mod.f90
     src/one_body_mod.f90
     src/punch_plot.f90
     src/punch_rism.f90

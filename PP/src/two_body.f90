@@ -9,6 +9,12 @@
 PROGRAM two_body
   !! Computes two-body Coulomb matrix elements U_ijab in the Wannier function basis.
   !! The integral is split into a plane-wave part and an optional PAW one-center correction.
+  !!
+  !! Both parts are evaluated over a list of pairs p = (i,a) (all pairs, or the
+  !! diagonal (i,i) when two_index = .TRUE.): the pair densities rho_p^q(G) are
+  !! built once per q directly in G space (two_body_int::rho_of_q) and contracted
+  !! with matrix products (pw_block, one_center_all). The pair list can be split
+  !! into pair_blocks blocks to bound the memory (see two_body_int).
 
   USE kinds,              ONLY : DP
   USE io_global,          ONLY : stdout, ionode
@@ -22,28 +28,32 @@ PROGRAM two_body
   USE environment,        ONLY : environment_start, environment_end
   USE mp_global,          ONLY : mp_startup
   USE mp_images,          ONLY : my_image_id, nimage, inter_image_comm
+  USE mp_bands,           ONLY : intra_bgrp_comm
   USE mp,                 ONLY : mp_sum
-  USE fft_base,           ONLY : dfftp
+  USE cell_base,          ONLY : omega
+  USE noncollin_module,   ONLY : nspin_mag
   USE paw_exx,            ONLY : PAW_init_fock_kernel
-  USE two_body_int,       ONLY : one_center_int, build_wann_basis, rho_of_q, rhowann, write_coulomb, &
-                                  allocate_bec_var, becpsi, becphi, rho_bec, iband_start,     &
-                                  allocate_pw_vars, calc_potential_jb,       &
-                                  calc_rhog_ia, integrate_pw, nbnd_eff, iubec_wann_allk
-  USE two_body_int_2ind,  ONLY : rho_of_q_1ind, write_coulomb_2ind,          &
-                                  allocate_rho_2ind, allocate_bec_2ind,       &
-                                  deallocate_rho_2ind, calc_potential_j,      &
-                                  precompute_rhog_i, integrate_pw_i, one_center_int_2ind
+  USE two_body_int,       ONLY : build_wann_basis, write_coulomb, write_coulomb_2ind,   &
+                                  allocate_bec_var, allocate_pw_vars, deallocate_pw_vars, &
+                                  becpsi, becphi, iband_start, nbnd_eff, iubec_wann_allk, &
+                                  setup_pairs, block_range, prepare_q, rho_of_q,         &
+                                  pw_block, one_center_all, npair, pair_index,           &
+                                  pair_blocks, rhog_blk, rhog_blk2
   USE one_body_int,       ONLY : compute_one_body_matrix, write_one_body
 
   IMPLICIT NONE
 
-  INTEGER :: i_bnd, j_bnd, a_bnd, b_bnd
-  INTEGER :: i_ind, j_ind, a_ind, b_ind
-  INTEGER :: iq, nqs, num_bands, i
+  INTEGER :: i_bnd, j_bnd, a_bnd, b_bnd, is
+  INTEGER :: iq, nqs, num_bands
+  INTEGER :: ib, jb, p1, p2, q1, q2, n1, n2, pia, pjb, pbj
   LOGICAL :: one_body, two_index
+  REAL(DP) :: weight_q
 
-  COMPLEX(DP) :: one_center_integral(2), pw_integral(2)
-  INTEGER,     ALLOCATABLE :: band_indexes(:)
+  COMPLEX(DP), ALLOCATABLE :: Vpw(:,:)
+  !! Plane-wave part over pairs: Vpw(p',p) = sum_q w_q omega sum_G conj(v rho_p') rho_p
+  COMPLEX(DP), ALLOCATABLE :: V1(:,:)
+  !! PAW one-center part over pairs: V1(p,p') = sum_q w_q/2 [R K R^T](p,p')
+  COMPLEX(DP), ALLOCATABLE :: Mblk(:,:)
   COMPLEX(DP), ALLOCATABLE :: total_integral(:,:,:,:,:), Vintegral(:,:,:,:,:)
   COMPLEX(DP), ALLOCATABLE :: total_integral_ij(:,:,:), Vintegral_ij(:,:,:)
 
@@ -57,36 +67,15 @@ PROGRAM two_body
   ! ---------------------------------------------------------------------------
   CALL setup_two_body(num_bands, one_body, two_index)
 
-  ! Build a trivial band-index list (TODO: allow specification in the input file)
-  ALLOCATE(band_indexes(num_bands))
-  DO i = 1, num_bands
-    band_indexes(i) = i
-  END DO
-
-  ! ---------------------------------------------------------------------------
-  ! 3. Allocate Wannier density arrays (non-collinear not yet implemented)
-  ! ---------------------------------------------------------------------------
-  nrho = 1
+  nrho     = 1
   nbnd_eff = nbnd - (iband_start - 1)
 
-  ! The reduced (two-index) path stores only the diagonal densities
-  IF (two_index) THEN
-    CALL allocate_rho_2ind(num_bands)
-  ELSE
-    ALLOCATE(rhowann(dfftp%nnr, num_bands, num_bands, nrho))
-    rhowann = CMPLX(0.D0, 0.D0, kind=DP)
-  END IF
+  ! ---------------------------------------------------------------------------
+  ! 3. Pair list and work arrays
+  ! ---------------------------------------------------------------------------
+  CALL setup_pairs(num_bands, two_index)
 
-  ! ---------------------------------------------------------------------------
-  ! 4. Allocate PAW / US-PP projector overlap arrays
-  ! ---------------------------------------------------------------------------
-  IF (okpaw .OR. okvan) THEN
-    IF (two_index) THEN
-      CALL allocate_bec_2ind(num_bands)
-    ELSE
-      CALL allocate_bec_var(num_bands)
-    END IF
-  END IF
+  IF (okpaw .OR. okvan) CALL allocate_bec_var(num_bands)
 
   CALL allocate_pw_vars()
 
@@ -95,31 +84,22 @@ PROGRAM two_body
     CALL PAW_init_fock_kernel()
   END IF
 
-  IF (two_index) THEN
-    ALLOCATE(total_integral_ij(2, num_bands, num_bands))
-    ALLOCATE(Vintegral_ij(2, num_bands, num_bands))
-    total_integral_ij = CMPLX(0.D0, 0.D0, kind=DP)
-    Vintegral_ij      = CMPLX(0.D0, 0.D0, kind=DP)
-  ELSE
-    ALLOCATE(total_integral(2, num_bands, num_bands, num_bands, num_bands))
-    ALLOCATE(Vintegral(2, num_bands, num_bands, num_bands, num_bands))
-    total_integral = CMPLX(0.D0, 0.D0, kind=DP)
-    Vintegral      = CMPLX(0.D0, 0.D0, kind=DP)
-  END IF
-  one_center_integral = CMPLX(0.D0, 0.D0, kind=DP)
+  ALLOCATE(Vpw(npair, npair), V1(npair, npair))
+  Vpw = CMPLX(0.D0, 0.D0, kind=DP)
+  V1  = CMPLX(0.D0, 0.D0, kind=DP)
 
   nqstot = nkstot_eff
   nqs    = nqstot
 
   ! ---------------------------------------------------------------------------
-  ! 5. Build the Wannier-gauge basis ONCE (rotate wfc + <beta|psi> per k).
+  ! 4. Build the Wannier-gauge basis ONCE (rotate wfc + <beta|psi> per k).
   !    Rotated wfc go to iuwfc_wann / iuwfc_wann_allk, rotated overlaps to
   !    iubec_wann_allk; the q-loop then never rotates again.
   ! ---------------------------------------------------------------------------
   CALL build_wann_basis(num_bands)
 
   ! ---------------------------------------------------------------------------
-  ! 6. One-body matrix elements in the Wannier basis
+  ! 5. One-body matrix elements in the Wannier basis
   ! ---------------------------------------------------------------------------
   IF (one_body) THEN
     CALL compute_one_body_matrix(num_bands)
@@ -127,112 +107,102 @@ PROGRAM two_body
   END IF
 
   ! ---------------------------------------------------------------------------
-  ! 7. Main loop over q-points
+  ! 6. Main loop over q-points
   !    The q-loop is distributed across images (-ni): each image handles a
-  !    subset of q-points and accumulates its partial integrals;
+  !    subset of q-points and accumulates its partial integrals.
+  !    For each q: pair densities rho_p^q(G) block by block; the plane-wave
+  !    matrix M(p',p) = sum_G conj(v rho_p') rho_p is Hermitian, so only the
+  !    blocks (jb <= ib) are computed and the others filled by conjugation.
   ! ---------------------------------------------------------------------------
   DO iq = 1, nqs
     IF (MOD(iq - 1, nimage) /= my_image_id) CYCLE  ! q point assigned not in contigous blocks
-    CALL kcw_allocate_q()
+
+    CALL prepare_q(iq)
+    weight_q = 1.D0 / nqstot
 
     IF (two_index) THEN
-      ! ----------------------------------------------------------------------
-      ! Reduced two-index path: compute only V_ijij = (ii|jj).
-      ! ----------------------------------------------------------------------
-      CALL rho_of_q_1ind(iq, num_bands)
-
-      CALL precompute_rhog_i(num_bands)
-
       WRITE(stdout, '(5X, A, I4)') 'Computing 2-index integral (V_ijij) for q =', iq
-
-      ! Loop order j,i: potential precomputed per j (from rho_jj),
-      DO j_ind = 1, num_bands
-        j_bnd = band_indexes(j_ind)
-
-        ! Precompute potential for the diagonal density rho_jj
-        CALL start_clock('calc_potential_j')
-        CALL calc_potential_j(iq, j_bnd)
-        CALL stop_clock('calc_potential_j')
-        CALL print_clock('calc_potential_j')
-        
-        CALL start_clock('i_loop')
-        DO i_ind = 1, num_bands
-          i_bnd = band_indexes(i_ind)
-
-          ! PAW one-center correction for the diagonal element (i,j,i,j)
-          IF (okpaw) THEN
-            CALL one_center_int_2ind(iq, i_bnd, j_bnd, &
-                                     num_bands, one_center_integral)
-          END IF
-
-          ! Plane-wave integral: dot the precomputed rhog_ii with the potential
-          CALL integrate_pw_i(i_bnd, num_bands, pw_integral)
-
-          ! Accumulate PW-only and total (PW + one-center) integrals
-          Vintegral_ij(:, i_bnd, j_bnd) = &
-              Vintegral_ij(:, i_bnd, j_bnd) + pw_integral(:)
-          total_integral_ij(:, i_bnd, j_bnd) = &
-              total_integral_ij(:, i_bnd, j_bnd) &
-              + pw_integral(:) + one_center_integral(:)
-        END DO  ! i
-        CALL stop_clock('i_loop')
-        CALL print_clock('i_loop')
-      END DO  ! j
-
     ELSE
-      ! ----------------------------------------------------------------------
-      ! Full four-index path: compute V_ijab.
-      ! ----------------------------------------------------------------------
-      CALL rho_of_q(iq, num_bands)
-
       WRITE(stdout, '(5X, A, I4)') 'Computing 4-index integral for q =', iq
-
-      ! Loop order b,j,a,i: the potential is precomputed per (j,b) pair,
-      DO b_ind = 1, num_bands
-        b_bnd = band_indexes(b_ind)
-        DO j_ind = 1, num_bands
-          j_bnd = band_indexes(j_ind)
-
-          ! Precompute potential for pair (j,b)
-          CALL calc_potential_jb(iq, j_bnd, b_bnd)
-
-          DO a_ind = 1, num_bands
-            a_bnd = band_indexes(a_ind)
-            DO i_ind = 1, num_bands
-              i_bnd = band_indexes(i_ind)
-
-              ! PAW one-center correction: V^1_ijab - \tilde{V}^1_ijab
-              IF (okpaw) THEN
-                CALL one_center_int(iq, i_bnd, j_bnd, a_bnd, b_bnd, &
-                                    num_bands, one_center_integral)
-              END IF
-
-              ! Plane-wave integral: FFT density for (i,a) then dot with potential
-              CALL calc_rhog_ia(i_bnd, a_bnd)
-              CALL integrate_pw(num_bands, pw_integral)
-
-              ! Accumulate PW-only and total (PW + one-center) integrals
-              Vintegral(:, i_bnd, j_bnd, a_bnd, b_bnd) = &
-                  Vintegral(:, i_bnd, j_bnd, a_bnd, b_bnd) + pw_integral(:)
-              total_integral(:, i_bnd, j_bnd, a_bnd, b_bnd) = &
-                  total_integral(:, i_bnd, j_bnd, a_bnd, b_bnd) &
-                  + pw_integral(:) + one_center_integral(:)
-            END DO  ! i
-          END DO  ! a
-        END DO  ! j
-      END DO  ! b
     END IF
 
-    CALL kcw_deallocate_q()
+    DO ib = 1, pair_blocks
+      CALL block_range(ib, p1, p2)
+      n1 = p2 - p1 + 1
+
+      ! Densities of block ib (the projector overlaps rho_bec are built with
+      ! the first block of every q and reused by the following ones)
+      CALL rho_of_q(iq, num_bands, p1, p2, rhog_blk, ib == 1)
+
+      ! Diagonal block
+      ALLOCATE(Mblk(n1, n1))
+      CALL pw_block(rhog_blk, n1, rhog_blk, n1, Mblk)
+      Vpw(p1:p2, p1:p2) = Vpw(p1:p2, p1:p2) + weight_q * omega * Mblk
+      DEALLOCATE(Mblk)
+
+      ! Off-diagonal blocks (jb < ib): recompute the densities of block jb
+      DO jb = 1, ib - 1
+        CALL block_range(jb, q1, q2)
+        n2 = q2 - q1 + 1
+        CALL rho_of_q(iq, num_bands, q1, q2, rhog_blk2, .FALSE.)
+        ALLOCATE(Mblk(n2, n1))
+        CALL pw_block(rhog_blk2, n2, rhog_blk, n1, Mblk)
+        Vpw(q1:q2, p1:p2) = Vpw(q1:q2, p1:p2) + weight_q * omega * Mblk
+        Vpw(p1:p2, q1:q2) = Vpw(p1:p2, q1:q2) + weight_q * omega * CONJG(TRANSPOSE(Mblk))
+        DEALLOCATE(Mblk)
+      END DO
+    END DO  ! ib
+
+    ! PAW one-center correction: V^1_ijab - \tilde{V}^1_ijab, all pairs at once
+    IF (okpaw) CALL one_center_all(0.5_DP * weight_q, V1)
+
   END DO  ! iq
 
-  ! Combine the per-image partial sums over the q-points
+  ! Sum over the G-vector distribution (one reduction for all elements) and
+  ! combine the per-image partial sums over the q-points
+  CALL mp_sum(Vpw, intra_bgrp_comm)
+  CALL mp_sum(Vpw, inter_image_comm)
+  CALL mp_sum(V1,  inter_image_comm)
+
+  ! ---------------------------------------------------------------------------
+  ! 7. Scatter the pair matrices into the band-index arrays:
+  !    V(i,j,a,b) = Vpw( p'=(b,j), p=(i,a) ) + V1( p=(i,a), p'=(j,b) )
+  !    The bare Coulomb kernel is spin independent: the same value is stored
+  !    for every spin component (nspin_mag lines per element in the output).
+  ! ---------------------------------------------------------------------------
   IF (two_index) THEN
-    CALL mp_sum(Vintegral_ij,      inter_image_comm)
-    CALL mp_sum(total_integral_ij, inter_image_comm)
+    ALLOCATE(total_integral_ij(2, num_bands, num_bands))
+    ALLOCATE(Vintegral_ij(2, num_bands, num_bands))
+    total_integral_ij = CMPLX(0.D0, 0.D0, kind=DP)
+    Vintegral_ij      = CMPLX(0.D0, 0.D0, kind=DP)
+    DO j_bnd = 1, num_bands
+      DO i_bnd = 1, num_bands
+        DO is = 1, nspin_mag
+          Vintegral_ij(is, i_bnd, j_bnd)     = Vpw(j_bnd, i_bnd)
+          total_integral_ij(is, i_bnd, j_bnd) = Vpw(j_bnd, i_bnd) + V1(i_bnd, j_bnd)
+        END DO
+      END DO
+    END DO
   ELSE
-    CALL mp_sum(Vintegral,      inter_image_comm)
-    CALL mp_sum(total_integral, inter_image_comm)
+    ALLOCATE(total_integral(2, num_bands, num_bands, num_bands, num_bands))
+    ALLOCATE(Vintegral(2, num_bands, num_bands, num_bands, num_bands))
+    total_integral = CMPLX(0.D0, 0.D0, kind=DP)
+    Vintegral      = CMPLX(0.D0, 0.D0, kind=DP)
+    DO b_bnd = 1, num_bands
+      DO a_bnd = 1, num_bands
+        DO j_bnd = 1, num_bands
+          pbj = pair_index(b_bnd, j_bnd)
+          pjb = pair_index(j_bnd, b_bnd)
+          DO i_bnd = 1, num_bands
+            pia = pair_index(i_bnd, a_bnd)
+            DO is = 1, nspin_mag
+              Vintegral(is, i_bnd, j_bnd, a_bnd, b_bnd)      = Vpw(pbj, pia)
+              total_integral(is, i_bnd, j_bnd, a_bnd, b_bnd) = Vpw(pbj, pia) + V1(pia, pjb)
+            END DO
+          END DO
+        END DO
+      END DO
+    END DO
   END IF
 
   ! ---------------------------------------------------------------------------
@@ -250,12 +220,8 @@ PROGRAM two_body
     CALL deallocate_bec_type(becpsi)
     CALL deallocate_bec_type(becphi)
   END IF
-  IF (two_index) THEN
-    CALL deallocate_rho_2ind()
-  ELSE
-    IF (ALLOCATED(rhowann))   DEALLOCATE(rhowann)
-  END IF
-  IF (ALLOCATED(rho_bec))     DEALLOCATE(rho_bec)
+  CALL deallocate_pw_vars()
+  DEALLOCATE(Vpw, V1)
 
   WRITE(stdout, '(/, 5X, "INFO: Closing buffers")')
   ! iuwfc ('wfc') is pw.x's shared file: only image 0 deletes it, the others
@@ -308,7 +274,7 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   USE wvfct,                ONLY : nbnd, npwx
   USE noncollin_module,     ONLY : npol
   USE command_line_options, ONLY : nband_, ntg_
-  USE two_body_int,         ONLY : iband_start, iubec_wann_allk
+  USE two_body_int,         ONLY : iband_start, iubec_wann_allk, pair_blocks
 
   IMPLICIT NONE
 
@@ -335,7 +301,8 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   !!   assume_isolated     treatment of long-range Coulomb for isolated systems
   !!   spin_component      spin channel (same convention as Wannier90)
   !!   mp1, mp2, mp3       Monkhorst-Pack grid (must match PW and W90)
-  !!   lrpa                if .TRUE., RPA-level response (no xc)
+  !!   lrpa                must be .TRUE.: bare Coulomb kernel (the Hxc kernel of
+  !!                       KCW is not available in two_body.x)
   !!   get_coulomb         if .TRUE., compute HXC kernel matrix elements
   !!   irr_bz              exploit symmetries for screening / Koopmans Hamiltonian
   !!   use_wct             with irr_bz, check symmetry upon translation with R /= 0
@@ -345,10 +312,14 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   !!   two_index           if .TRUE., compute only the reduced two-index
   !!                       integral V_ijij (Hartree) instead of the full
   !!                       four-index V_ijab
+  !!   pair_blocks         split the pair list into this many blocks to reduce
+  !!                       the memory for the G-space pair densities (at most
+  !!                       two blocks are kept; the densities are recomputed
+  !!                       pair_blocks*(pair_blocks+1)/2 times instead of once)
   NAMELIST / two_body / outdir, prefix, num_bands, read_unitary_matrix,      &
                             kcw_iverbosity, l_vcut, assume_isolated, spin_component, &
                             mp1, mp2, mp3, lrpa, io_sp, io_real_space, irr_bz,      &
-                            use_wct, get_coulomb, one_body, two_index
+                            use_wct, get_coulomb, one_body, two_index, pair_blocks
 
   !! &wannier variables:
   !!   seedname            Wannier90 seedname
@@ -368,7 +339,7 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   IF (TRIM(outdir) == ' ') outdir = './'
 
   prefix              = 'pwscf'
-  lrpa                = .FALSE.
+  lrpa                = .TRUE.
   homo_only           = .FALSE.
   read_unitary_matrix = .FALSE.
   kcw_iverbosity      = 1
@@ -393,6 +364,7 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   one_body            = .TRUE.
   two_index           = .FALSE.
   iband_start         = 1
+  pair_blocks         = 1
   ! -------------------------------------------------------------------------
   ! Read namelists (ionode only, then broadcast)
   ! -------------------------------------------------------------------------
@@ -407,7 +379,7 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
 
   IF (ionode) READ(5, WANNIER, IOSTAT=ios)
   CALL mp_bcast(ios, ionode_id, intra_image_comm)
-  CALL errore('kcw_readin', 'reading WANNIER namelist', ABS(ios))
+  IF (ios /= 0) CALL errore('setup_two_body', 'reading WANNIER namelist', ABS(ios))
 
   ! -------------------------------------------------------------------------
   ! Broadcast all namelist variables
@@ -440,6 +412,12 @@ SUBROUTINE setup_two_body(num_bands, one_body, two_index)
   CALL mp_bcast(one_body,            ionode_id, intra_image_comm)
   CALL mp_bcast(two_index,           ionode_id, intra_image_comm)
   CALL mp_bcast(iband_start,         ionode_id, intra_image_comm)
+  CALL mp_bcast(pair_blocks,         ionode_id, intra_image_comm)
+
+  ! The Hxc kernel (lrpa=.FALSE.) needs the xc kernel dmuxc, which is set up
+  ! only by kcw.x: two_body.x computes the bare Coulomb integrals.
+  IF (.NOT. lrpa) CALL errore('setup_two_body', &
+      'lrpa=.FALSE. (Hxc kernel) is not available in two_body.x: use lrpa=.TRUE.', 1)
 
   ! -------------------------------------------------------------------------
   ! Read PW data and open wavefunction buffers
