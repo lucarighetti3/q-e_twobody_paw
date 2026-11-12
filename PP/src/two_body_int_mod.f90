@@ -18,10 +18,14 @@ MODULE two_body_int
   !! with matrix products over the pair index:
   !!
   !!   plane waves : V(i,j,a,b) = w_q omega sum_G conj( v(q+G) rho_bj(G) ) rho_ia(G)
-  !!   PAW 1-centre: V(i,j,a,b) = w_q/2  sum_atoms sum_lmcd K_lmcd rho_bec(i,a,l,m) rho_bec(j,b,c,d)
+  !!   PAW 1-centre: V(i,j,a,b) = w_q/2  sum_atoms sum_lmcd K_lmcd R_ia(l,m) conj( R_bj(d,c) )
   !!
-  !! with v(q+G) the (regularised) Coulomb kernel and rho_bec the k-summed
-  !! projector overlaps <w_i,k|beta_l><beta_m|w_a,k+q>.
+  !! with v(q+G) the (regularised) Coulomb kernel, rho_bec the k-summed
+  !! projector overlaps <w_i,k|beta_l><beta_m|w_a,k+q> and R = rho_bec / N_k.
+  !! In both terms the second pair enters as the conjugate of the (b,j) density
+  !! at +q, i.e. as the (j,b) density at -q. For q /= 0 the augmentation
+  !! function of the atom at R_I carries the phase exp(-iq.(r-T)) (T = lattice
+  !! vector of the image), exp(-i(q+G).R_I) Q_ij(q+G) in G space.
   !!
   !! The pair list is either all (i,a) (four-index integrals) or the diagonal
   !! (i,i) (two-index integrals V_ijij). The pair list can be split into
@@ -411,6 +415,8 @@ CONTAINS
     !! real-space grid with the k-summed projector overlaps
     !!   rho_bec(i,a,jkb,ikb) = sum_k conj(<beta_jkb|w_i,k>) <beta_ikb|w_a,k+q>,
     !! which are (re)built here when with_bec is .TRUE. (first block of a q).
+    !! rho^q is the cell-periodic part of the pair density, so the augmentation
+    !! function of each atom carries exp(-iq.(r-T)) (see addus_r_bec).
     !! Same operations as the former real-space construction, the k sum and
     !! the Fourier transform being linear, but nothing is kept on the grid.
 
@@ -423,7 +429,7 @@ CONTAINS
     USE mp_pools,         ONLY : inter_pool_comm
     USE control_kcw,      ONLY : evc0, nkstot_eff, iuwfc_wann, iuwfc_wann_allk,  &
                                   spin_component, num_wann, kcw_iverbosity,       &
-                                  map_ikq, shift_1bz
+                                  map_ikq, shift_1bz, x_q
     USE buffers,          ONLY : get_buffer
     USE wvfct,            ONLY : npwx
     USE noncollin_module, ONLY : npol
@@ -543,7 +549,7 @@ CONTAINS
         aux_d(dfftp%nl(1:ngs)) = rhog(1:ngs, p - p1 + 1)
         CALL invfft('Rho', aux_d, dfftp)
         rb(:, :) = rho_bec(i, a, :, :) / nkstot_eff
-        CALL addus_r_bec(aux_d, rb)
+        CALL addus_r_bec(aux_d, rb, x_q(:, iq))
         CALL fwfft('Rho', aux_d, dfftp)
         rhog(:, p - p1 + 1) = aux_d(dfftp%nl(:))
       END DO
@@ -559,13 +565,22 @@ CONTAINS
   !  US-PP augmentation charge in real space (k-summed projector overlaps)
   ! ===========================================================================
 
-  SUBROUTINE addus_r_bec(rho, rb)
-    !! Adds the US augmentation charge
-    !!   sum_ij Q_ij(r) rb(ikb,jkb)   with  rb(ikb,jkb) = sum_k conj(<beta_ikb|w_i,k>) <beta_jkb|w_a,k+q> / N_k
-    !! to rho(r) on the dense grid. Adapted from addusdens_r in realus.f90;
-    !! Q_ij is symmetric in i <-> j.
+  SUBROUTINE addus_r_bec(rho, rb, xq)
+    !! Adds the US augmentation charge of the pair density at the q-point xq,
+    !!   sum_I sum_ij exp(-iq.(r-T)) Q_ij(r-R_I-T) rb(ikb,jkb)
+    !! with  rb(ikb,jkb) = sum_k conj(<beta_ikb|w_i,k>) <beta_jkb|w_a,k+q> / N_k,
+    !! to rho(r) on the dense grid (T = lattice vector of the periodic image of
+    !! atom I that the grid point belongs to). Adapted from addusdens_r in
+    !! realus.f90; Q_ij is symmetric in i <-> j.
+    !! The phase comes from the Bloch sums of the projectors: the overlap with
+    !! the projector of the image atom at R_I+T is exp(ik.T) <beta|psi_k>, so
+    !! the augmentation of conj(psi_k) psi_k+q is sum_T exp(iq.T) Q(r-R_I-T),
+    !! and rho^q is its cell-periodic part, i.e. times exp(-iq.r). In G space
+    !! this is exp(-i(q+G).R_I) Q_ij(q+G) / omega. No phase at q = 0.
 
-    USE ions_base,  ONLY : nat, ityp
+    USE ions_base,  ONLY : nat, ityp, tau
+    USE cell_base,  ONLY : alat
+    USE constants,  ONLY : tpi
     USE uspp,       ONLY : ijtoh, ofsbeta
     USE uspp_param, ONLY : upf, nh
     USE realus,     ONLY : tabp
@@ -574,17 +589,36 @@ CONTAINS
 
     COMPLEX(DP), INTENT(INOUT) :: rho(:)
     COMPLEX(DP), INTENT(IN)    :: rb(:,:)
+    REAL(DP),    INTENT(IN)    :: xq(3)
+    !! q in cartesian coordinates, units of 2pi/alat
 
     INTEGER     :: ia, nt, ir, irb, ih, jh, mbia, ikb, jkb, ijh
+    REAL(DP)    :: arg
+    LOGICAL     :: lphase
     COMPLEX(DP) :: c
+    COMPLEX(DP), ALLOCATABLE :: eiqr(:)
 
     CALL start_clock('addusdens')
+
+    lphase = ANY(xq(:) /= 0.0_DP)
 
     DO ia = 1, nat
       mbia = tabp(ia)%maxbox
       IF (mbia == 0) CYCLE
       nt = ityp(ia)
       IF (.NOT. upf(nt)%tvanp) CYCLE
+
+      ! exp(-iq.(r-T)), with r-T = xyz + tau: xyz is the position of the box
+      ! point relative to the (image of the) atom, in Bohr; tau in alat
+      IF (lphase) THEN
+        ALLOCATE(eiqr(mbia))
+        DO ir = 1, mbia
+          arg = tpi * (  xq(1) * (tabp(ia)%xyz(1, ir) / alat + tau(1, ia))  &
+                       + xq(2) * (tabp(ia)%xyz(2, ir) / alat + tau(2, ia))  &
+                       + xq(3) * (tabp(ia)%xyz(3, ir) / alat + tau(3, ia)) )
+          eiqr(ir) = CMPLX(COS(arg), -SIN(arg), KIND=DP)
+        END DO
+      END IF
 
       DO ih = 1, nh(nt)
         ikb = ofsbeta(ia) + ih
@@ -596,12 +630,21 @@ CONTAINS
             c = rb(ikb, jkb) + rb(jkb, ikb)
           END IF
           ijh = ijtoh(ih, jh, nt)
-          DO ir = 1, mbia
-            irb = tabp(ia)%box(ir)
-            rho(irb) = rho(irb) + tabp(ia)%qr(ir, ijh) * c
-          END DO
+          IF (lphase) THEN
+            DO ir = 1, mbia
+              irb = tabp(ia)%box(ir)
+              rho(irb) = rho(irb) + tabp(ia)%qr(ir, ijh) * eiqr(ir) * c
+            END DO
+          ELSE
+            DO ir = 1, mbia
+              irb = tabp(ia)%box(ir)
+              rho(irb) = rho(irb) + tabp(ia)%qr(ir, ijh) * c
+            END DO
+          END IF
         END DO
       END DO
+
+      IF (lphase) DEALLOCATE(eiqr)
     END DO
 
     CALL stop_clock('addusdens')
@@ -665,21 +708,33 @@ CONTAINS
 
 
   ! ===========================================================================
-  !  PAW one-center integral for all pairs:  V1(p,p') += pref * [R K R^T](p,p')
+  !  PAW one-center integral for all pairs:  V1(p,p') += pref * [R K R2^T](p,p')
   ! ===========================================================================
 
   SUBROUTINE one_center_all(prefactor, V1)
     !! PAW one-center correction V^1 - \tilde{V}^1 (Eq. 32 and 42, Ref. 1)
-    !! for all pairs of the list at once:
-    !!   V1(p,p') += prefactor * sum_atoms sum_{lm,cd} R(p,lm) K_lmcd R(p',cd),
-    !!   R(p,lm) = rho_bec(i_p, a_p, l, m),
-    !! evaluated per PAW atom as two matrix products (R K) R^T.
+    !! for all pairs of the list at once, contribution of the current q:
+    !!   V1(p,p') += prefactor * sum_atoms sum_{lm,cd} R(p,lm) K_lmcd R2(p',cd)
+    !! with p = (i,a), p' = (j,b) and
+    !!   R (p ,lm) = rho_bec(i,a,l,m) / N_k
+    !!             = 1/N_k sum_k conj(<beta_l|w_i,k>) <beta_m|w_a,k+q>
+    !!   R2(p',cd) = conj( rho_bec(b,j,d,c) ) / N_k
+    !!             = 1/N_k sum_k conj(<beta_c|w_j,k+q>) <beta_d|w_b,k>,
+    !! evaluated per PAW atom as two matrix products (R K) R2^T.
     !! V(i,j,a,b) = V1( p=(i,a), p'=(j,b) ), prefactor = w_q / 2.
+    !!
+    !! The on-site density matrix of the pair (i,a) on the image atom in cell T
+    !! is 1/N_k sum_q exp(iq.T) R^q(p,lm); the sum over the N_k image atoms of
+    !! the product of two of them leaves 1/N_k sum_q R^q(ia) R^{-q}(jb), and
+    !! R^{-q}(jb) is the R2 above: the second pair enters at -q, like the
+    !! conjugated density of the pair (b,j) in the plane-wave term. With one
+    !! k-point R2(p',cd) = rho_bec(j,b,c,d) and N_k = 1.
 
-    USE ions_base,  ONLY : nat, ityp
-    USE uspp_param, ONLY : nh, upf
-    USE uspp,       ONLY : ofsbeta
-    USE paw_exx,    ONLY : ke
+    USE ions_base,   ONLY : nat, ityp
+    USE uspp_param,  ONLY : nh, upf
+    USE uspp,        ONLY : ofsbeta
+    USE paw_exx,     ONLY : ke
+    USE control_kcw, ONLY : nkstot_eff
 
     IMPLICIT NONE
 
@@ -687,7 +742,7 @@ CONTAINS
     COMPLEX(DP), INTENT(INOUT) :: V1(npair, npair)
 
     INTEGER :: ia, nt, nhh, ofs, lh, mh, lm, p
-    COMPLEX(DP), ALLOCATABLE :: R(:,:), Kc(:,:), T(:,:)
+    COMPLEX(DP), ALLOCATABLE :: R(:,:), R2(:,:), Kc(:,:), T(:,:)
 
     CALL start_clock('one_center')
 
@@ -697,14 +752,16 @@ CONTAINS
 
       nhh = nh(nt) * nh(nt)
       ofs = ofsbeta(ia)
-      ALLOCATE(R(npair, nhh), Kc(nhh, nhh), T(npair, nhh))
+      ALLOCATE(R(npair, nhh), R2(npair, nhh), Kc(nhh, nhh), T(npair, nhh))
 
-      ! R(p, lm) with lm = lh + (mh-1)*nh, same ordering as RESHAPE of K
+      ! R(p, lm) with lm = lh + (mh-1)*nh, same ordering as RESHAPE of K;
+      ! R2(p, lm) from the pair with the two bands (and projectors) exchanged
       DO mh = 1, nh(nt)
         DO lh = 1, nh(nt)
           lm = lh + (mh - 1) * nh(nt)
           DO p = 1, npair
-            R(p, lm) = rho_bec(pair_i(p), pair_a(p), ofs + lh, ofs + mh)
+            R(p, lm)  = rho_bec(pair_i(p), pair_a(p), ofs + lh, ofs + mh) / nkstot_eff
+            R2(p, lm) = CONJG(rho_bec(pair_a(p), pair_i(p), ofs + mh, ofs + lh)) / nkstot_eff
           END DO
         END DO
       END DO
@@ -712,12 +769,12 @@ CONTAINS
       ! K_lmcd as a (nh^2, nh^2) matrix: Kc(lm, cd) = ke%k(lh, mh, ch, dh)
       Kc = CMPLX(RESHAPE(ke(nt)%k, (/ nhh, nhh /)), 0.0_DP, KIND=DP)
 
-      ! T = R K ;  V1 += prefactor * T R^T
+      ! T = R K ;  V1 += prefactor * T R2^T
       CALL ZGEMM('N', 'N', npair, nhh, nhh, ONE, R, npair, Kc, nhh, ZERO, T, npair)
       CALL ZGEMM('N', 'T', npair, npair, nhh, CMPLX(prefactor, 0.0_DP, KIND=DP), &
-                 T, npair, R, npair, ONE, V1, npair)
+                 T, npair, R2, npair, ONE, V1, npair)
 
-      DEALLOCATE(R, Kc, T)
+      DEALLOCATE(R, R2, Kc, T)
     END DO
 
     CALL stop_clock('one_center')
