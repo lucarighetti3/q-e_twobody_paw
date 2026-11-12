@@ -77,8 +77,6 @@ PROGRAM two_body
 
   IF (okpaw .OR. okvan) CALL allocate_bec_var(num_bands)
 
-  CALL allocate_pw_vars()
-
   IF (okpaw) THEN
     ! Compute the all-electron Fock kernel K_ijlk (Eq. 33, Ref. 1)
     CALL PAW_init_fock_kernel()
@@ -105,6 +103,11 @@ PROGRAM two_body
     CALL compute_one_body_matrix(num_bands)
     CALL write_one_body(num_bands)
   END IF
+
+  ! G-space pair densities: allocated only now, so that they do not add to the
+  ! memory peak of the one-body part (newq builds Q_ij(G) for all projector
+  ! pairs on the dense grid, ~4 GB/rank for Fe PAW at 1000 Ry in a 45 Bohr cell)
+  CALL allocate_pw_vars()
 
   ! ---------------------------------------------------------------------------
   ! 6. Main loop over q-points
