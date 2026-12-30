@@ -109,3 +109,8 @@ exx_interpolated_bands_example:
    interpolating the band energies at the uniform Monkhorst-Pack grid of one scf 
    calculation.
 
+two_body_example:
+   This example shows how to use two_body.x to compute the one-body and two-body
+   matrix elements of the PAW Hamiltonian of the N atom, in the basis of its
+   2s and 2p orbitals. Wannier90 (http://www.wannier.org) is required.
+

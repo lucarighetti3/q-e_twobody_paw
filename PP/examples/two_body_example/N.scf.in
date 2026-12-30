@@ -1,0 +1,29 @@
+&control
+  calculation = 'scf'
+  prefix = 'N'
+  pseudo_dir = '../../../../pseudo/'
+  outdir = './outputs/'
+  verbosity = 'high'
+/
+&system
+  ibrav = 1
+  celldm(1) = 20
+  nat = 1
+  ntyp = 1
+  ecutwfc = 100
+  ecutrho = 1000
+  nbnd = 10
+  nspin = 2
+  tot_magnetization = 3.0
+  occupations = 'fixed'
+/
+&electrons
+  mixing_beta = 0.4
+  conv_thr = 5.4d-13
+/
+ATOMIC_SPECIES
+N 14.0067 N.pbe-n-kjpaw_psl.1.0.0.UPF
+ATOMIC_POSITIONS angstrom
+N 0.0 0.0 0.0
+K_POINTS automatic
+1 1 1 0 0 0

@@ -1,0 +1,109 @@
+#!/bin/sh
+
+# run from directory where this script is
+cd `dirname $0`
+EXAMPLE_DIR=`pwd`
+
+# check whether echo has the -e option
+if test "`echo -e`" = "-e" ; then ECHO=echo ; else ECHO="echo -e" ; fi
+
+$ECHO
+$ECHO "$EXAMPLE_DIR : starting"
+$ECHO
+$ECHO "This example shows how to use two_body.x to compute the one-body and"
+$ECHO "two-body matrix elements of the PAW Hamiltonian of the N atom."
+
+# set the needed environment variables
+. ../../../environment_variables
+
+# required executables and pseudopotentials
+BIN_LIST="pw.x pw2wannier90.x wannier90.x two_body.x"
+PSEUDO_LIST="N.pbe-n-kjpaw_psl.1.0.0.UPF"
+
+$ECHO
+$ECHO "  executables directory: $BIN_DIR"
+$ECHO "  pseudo directory:      $PSEUDO_DIR"
+$ECHO "  checking that needed directories and files exist...\c"
+
+# check for directories
+for DIR in "$BIN_DIR" "$PSEUDO_DIR" ; do
+    if test ! -d $DIR ; then
+        $ECHO
+        $ECHO "ERROR: $DIR not existent or not a directory"
+        $ECHO "Aborting"
+        exit 1
+    fi
+done
+
+# check for executables
+for FILE in $BIN_LIST ; do
+    if test ! -x $BIN_DIR/$FILE ; then
+        $ECHO
+        $ECHO "ERROR: $BIN_DIR/$FILE not existent or not executable"
+        $ECHO "Aborting"
+        exit 1
+    fi
+done
+
+# check for pseudopotentials
+for FILE in $PSEUDO_LIST ; do
+    if test ! -r $PSEUDO_DIR/$FILE ; then
+       $ECHO
+       $ECHO "Downloading $FILE to $PSEUDO_DIR...\c"
+            $WGET $PSEUDO_DIR/$FILE $NETWORK_PSEUDO/$FILE 2> /dev/null
+    fi
+    if test $? != 0; then
+        $ECHO
+        $ECHO "ERROR: $PSEUDO_DIR/$FILE not existent or not readable"
+        $ECHO "Aborting"
+        exit 1
+    fi
+done
+$ECHO " done"
+
+# how to run executables
+PW_COMMAND="$PARA_PREFIX $BIN_DIR/pw.x $PARA_POSTFIX"
+PW2WAN_COMMAND="$PARA_PREFIX $BIN_DIR/pw2wannier90.x $PARA_POSTFIX"
+WAN_COMMAND="$BIN_DIR/wannier90.x"
+TWO_BODY_COMMAND="$PARA_PREFIX $BIN_DIR/two_body.x $PARA_POSTFIX"
+$ECHO
+$ECHO "  running pw.x as:           $PW_COMMAND"
+$ECHO "  running pw2wannier90.x as: $PW2WAN_COMMAND"
+$ECHO "  running wannier90.x as:    $WAN_COMMAND"
+$ECHO "  running two_body.x as:     $TWO_BODY_COMMAND"
+$ECHO
+
+# copy the input files
+mkdir -p results/outputs
+cp N.win N.pw2wann.in N.two_body.in results/
+for CALC in scf nscf ; do
+    sed "s#pseudo_dir = .*#pseudo_dir = '$PSEUDO_DIR'#" N.$CALC.in > results/N.$CALC.in
+done
+cd results
+
+for CALC in scf nscf ; do
+    $ECHO "  running the $CALC calculation...\c"
+    $PW_COMMAND -in N.$CALC.in > N.$CALC.out
+    check_failure $?
+    $ECHO " done"
+done
+
+$ECHO "  running wannier90.x and pw2wannier90.x...\c"
+$WAN_COMMAND -pp N
+check_failure $?
+$PW2WAN_COMMAND -in N.pw2wann.in > N.pw2wann.out
+check_failure $?
+$WAN_COMMAND N
+check_failure $?
+$ECHO " done"
+
+$ECHO "  running two_body.x...\c"
+$TWO_BODY_COMMAND -in N.two_body.in > N.two_body.out
+check_failure $?
+$ECHO " done"
+
+# clean the wavefunctions
+rm -rf outputs
+
+$ECHO
+$ECHO "$EXAMPLE_DIR : done"

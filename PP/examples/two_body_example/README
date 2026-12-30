@@ -1,0 +1,40 @@
+This example shows how to use two_body.x to compute the one-body and two-body
+matrix elements of the PAW Hamiltonian of the N atom, in the basis of its
+2s and 2p ortho-atomic orbitals.
+
+The input files are in this directory. The input of two_body.x is
+N.two_body.in. Wannier90 (http://www.wannier.org) is required: copy or link
+wannier90.x to the directory of the Quantum ESPRESSO executables.
+
+The calculation proceeds as follows:
+
+1) self-consistent calculation (input=N.scf.in, output=N.scf.out).
+
+2) non-self-consistent calculation (input=N.nscf.in, output=N.nscf.out).
+   nbnd is set to the number of orbitals (4: 2s and 2p).
+
+3) wannier90.x -pp N, pw2wannier90.x (input=N.pw2wann.in,
+   output=N.pw2wann.out) and wannier90.x N. The atomic orbitals of the
+   pseudopotential file are orthonormalized and projected on the Kohn-Sham
+   states (atom_proj=.true.). No localization is done (num_iter=0).
+   The rotation matrix is written to N_u.mat.
+
+4) two_body.x (input=N.two_body.in, output=N.two_body.out).
+
+Output files of two_body.x (energies in Ry):
+
+   H_one_body.txt     lines "i j Re Im". The first block is the one-body
+                      term h_ij. The other blocks are its Hartree and
+                      exchange-correlation contributions, and the
+                      core-valence exchange K_c for PAW.
+   Vcoulomb.txt       lines "i j a b Re Im": plane-wave part of (ia|jb),
+                      in chemist notation.
+   Vcoulomb_PAW.txt   the same elements with the PAW on-site terms, i.e. the
+                      all-electron result. Use this file for PAW.
+
+With nspin=2 every two-body element is printed twice, with the same value.
+
+To run the example, set the variables in "environment_variables" in the top
+QE directory (with CMake, BIN_DIR is build/bin) and execute ./run_example.
+The results are written to the directory "results", and can be compared with
+those in "reference".

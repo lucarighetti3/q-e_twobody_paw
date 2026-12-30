@@ -1,0 +1,16 @@
+&two_body
+  prefix = 'N'
+  outdir = './outputs/'
+  num_bands = 4                   ! number of orbitals (= nbnd of the nscf run)
+  read_unitary_matrix = .true.    ! orbitals from N_u.mat; .false.: Kohn-Sham orbitals
+  one_body = .true.               ! write also the one-body matrix elements
+  lrpa = .true.                   ! bare Coulomb interaction
+  l_vcut = .true.                 ! Gygi-Baldereschi treatment of q+G = 0
+  kcw_iverbosity = 2              ! print the core-valence exchange
+  mp1 = 1, mp2 = 1, mp3 = 1       ! k-point grid
+/
+&wannier
+  seedname = 'N'
+  num_wann_occ = 4                ! num_wann_occ + num_wann_emp = num_bands
+  num_wann_emp = 0
+/

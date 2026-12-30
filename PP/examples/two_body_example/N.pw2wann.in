@@ -1,0 +1,9 @@
+&inputpp
+  outdir = './outputs/'
+  prefix = 'N'
+  seedname = 'N'
+  atom_proj = .true.
+  spin_component = 'up'
+  write_amn = .true.
+  write_mmn = .true.
+/

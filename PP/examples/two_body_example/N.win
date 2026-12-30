@@ -1,0 +1,20 @@
+num_bands = 4
+num_wann = 4
+num_iter = 0
+conv_tol = 1e-10
+write_u_matrices = true
+auto_projections = .true.
+begin unit_cell_cart
+Bohr
+20 0.0 0.0
+0.0 20 0.0
+0.0 0.0 20
+end unit_cell_cart
+begin atoms_cart
+Bohr
+N 0.0 0.0 0.0
+end atoms_cart
+mp_grid = 1 1 1
+begin kpoints
+0.0 0.0 0.0
+end kpoints

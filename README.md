@@ -1,5 +1,23 @@
 # q-e_twobody_paw
-Implementation of two-body Coulomb integral with PAW.
+Quantum ESPRESSO with `two_body.x`, an executable of the PostProc package (`PP`) that builds local many-body Hamiltonians.
+
+## two_body.x
+
+Starting from a `pw.x` calculation, `two_body.x` can:
+
+- compute the one-body and two-body (Coulomb) matrix elements of the PAW Hamiltonian, in a basis of localized (Wannier or ortho-atomic) orbitals or of Kohn-Sham states;
+- reconstruct the all-electron wavefunctions inside the PAW spheres, so that the matrix elements are all-electron ones.
+
+Norm-conserving pseudopotentials can also be used, without the all-electron reconstruction.
+
+**Example:** [PP/examples/two_body_example](PP/examples/two_body_example) contains the input files for the N atom. The input of `two_body.x` is
+[N.two_body.in](PP/examples/two_body_example/N.two_body.in); the [README](PP/examples/two_body_example/README) describes the steps and the output files. Run it with:
+```
+two_body.x -in N.two_body.in > N.two_body.out
+```
+after the `pw.x` and Wannier90 steps, or run all the steps with `./run_example`.
+
+## Quantum ESPRESSO
 
 ![q-e-logo](logo.jpg)
 
